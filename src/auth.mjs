@@ -209,8 +209,10 @@ function successCredential(gateway, accountId) {
     access: gateway.state.apiKey,
     refresh: gateway.state.apiKey,
     expires: Date.now() + 365 * 86_400_000,
-    accountId: accountId ? `muse-proto:${accountId}` : "muse-proto",
-    metadata: { baseUrl: gateway.baseUrl(), accountId: accountId || "" },
+    // The backend itself pools all Muse accounts, so Magpie needs one provider credential only.
+    accountId: "Muse Proto",
+    uid: "muse-proto",
+    metadata: { baseUrl: gateway.baseUrl(), backendAccountId: accountId || "" },
   }
 }
 
@@ -302,6 +304,14 @@ export function buildAuthHook({ gateway, log } = {}) {
     provider: "muse-proto",
     maxConcurrency: 1,
     icon: AUTH_ICON,
+    // Every credential points at the same local gateway key and shared account pool.
+    // Tell Magpie that repeated Muse account sign-ins belong to this single provider.
+    same(a, b) {
+      const ka = String(a?.key ?? a?.access ?? "").trim()
+      const kb = String(b?.key ?? b?.access ?? "").trim()
+      if (!ka || !kb) return undefined
+      return ka === kb
+    },
     methods: [
       {
         type: "api",
@@ -331,8 +341,9 @@ export function buildAuthHook({ gateway, log } = {}) {
         return {
           type: "success",
           key: gateway.state.apiKey,
-          accountId: imported.id ? `muse-proto:${imported.id}` : "muse-proto",
-          metadata: { baseUrl: gateway.baseUrl(), accountId: imported.id || "" },
+          accountId: "Muse Proto",
+          uid: "muse-proto",
+          metadata: { baseUrl: gateway.baseUrl(), backendAccountId: imported.id || "" },
         }
       } catch (e) {
         return { type: "failed", error: e?.message ?? String(e) }

@@ -95,6 +95,8 @@ describe("plugin entry", () => {
     expect(typeof hooks.config).toBe("function")
     expect(hooks.auth.provider).toBe("muse-proto")
     expect(hooks.auth.methods.map((x) => x.type)).toEqual(["api", "oauth"])
+    expect(hooks.auth.same({ key: "k" }, { access: "k" })).toBe(true)
+    expect(hooks.auth.same({ key: "k1" }, { key: "k2" })).toBe(false)
     expect(hooks.provider.id).toBe("muse-proto")
     expect(Object.keys(hooks.tool).sort()).toEqual(["generate_image", "generate_video", "image_status", "video_status"])
   })
