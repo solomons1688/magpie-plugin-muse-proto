@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -83,6 +83,49 @@ export function fingerprint(cookies) {
   const seed = [map.hatch_sess, map.hatch_vml].filter(Boolean).join("|")
   if (!seed) return ""
   return createHash("sha256").update(seed).digest("hex").slice(0, 32)
+}
+
+function backupKey(gateway) {
+  return createHash("sha256").update(String(gateway.state.sessionSecret || "muse-proto")).digest()
+}
+
+function backupPath(dataDir) {
+  return join(dataDir, "cookie-backup.bin")
+}
+
+export function saveCookieBackup(gateway, cookies, label) {
+  try {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv("aes-256-gcm", backupKey(gateway), iv)
+    const payload = Buffer.from(JSON.stringify({ cookies: toCookieMap(cookies), label: label || "" }), "utf8")
+    const data = Buffer.concat([cipher.update(payload), cipher.final()])
+    const envelope = {
+      v: 1,
+      iv: iv.toString("base64"),
+      tag: cipher.getAuthTag().toString("base64"),
+      data: data.toString("base64"),
+    }
+    mkdirSync(gateway.paths.dataDir, { recursive: true })
+    writeFileSync(backupPath(gateway.paths.dataDir), JSON.stringify(envelope), { encoding: "utf8", mode: 0o600 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function loadCookieBackup(gateway) {
+  try {
+    const raw = JSON.parse(readFileSync(backupPath(gateway.paths.dataDir), "utf8"))
+    if (!raw || raw.v !== 1) return null
+    const decipher = createDecipheriv("aes-256-gcm", backupKey(gateway), Buffer.from(raw.iv, "base64"))
+    decipher.setAuthTag(Buffer.from(raw.tag, "base64"))
+    const plain = Buffer.concat([decipher.update(Buffer.from(raw.data, "base64")), decipher.final()])
+    const parsed = JSON.parse(plain.toString("utf8"))
+    const cookies = toCookieMap(parsed?.cookies)
+    return missingEssentials(cookies).length ? null : { cookies, label: String(parsed?.label || "") }
+  } catch {
+    return null
+  }
 }
 
 function ledgerPath(dataDir) {
@@ -198,6 +241,50 @@ export async function ensurePoolReady(gateway, { log } = {}) {
   return results
 }
 
+async function assertPoolAccountVisible(gateway, session, id) {
+  const items = await listAccounts(gateway, session)
+  const item = items.find((x) => String(x?.id) === String(id))
+  if (!item) throw new Error("Muse Cookie 已校验，但后端账号列表里找不到刚导入的账号")
+  if (item.enabled === false || !item.has_cookie) {
+    throw new Error("Muse 账号未被后端标记为已启用或 Cookie 不可读取")
+  }
+  if (item.assigned === false) {
+    throw new Error("Muse 账号工作区仍未分配，暂时无法用于生成")
+  }
+  return item
+}
+
+export async function ensureUsablePool(gateway, { log } = {}) {
+  let session = await adminSession(gateway)
+  let items = await listAccounts(gateway, session)
+  const usable = (list) => list.filter((x) => x?.enabled !== false && x?.has_cookie && x?.assigned !== false)
+  if (usable(items).length) return usable(items)
+
+  const backup = loadCookieBackup(gateway)
+  if (backup) {
+    try {
+      log?.("info", "Muse pool has no usable account; restoring the encrypted Cookie backup")
+      await importCookies(gateway, backup.cookies, backup.label || "Muse Cookie backup", { verify: true })
+      session = await adminSession(gateway)
+      items = await listAccounts(gateway, session)
+      if (usable(items).length) return usable(items)
+    } catch (e) {
+      log?.("warn", `Muse Cookie backup restore failed: ${e?.message ?? e}`)
+    }
+  }
+
+  await ensurePoolReady(gateway, { log })
+  session = await adminSession(gateway)
+  items = await listAccounts(gateway, session)
+  if (usable(items).length) return usable(items)
+  const withCookie = items.filter((x) => x?.enabled !== false && x?.has_cookie)
+  if (!withCookie.length) {
+    throw new Error("Muse 账号池中没有任何可读取的 hatch_sess Cookie，请重新粘贴一次最新 Cookie。")
+  }
+  const detail = withCookie.map((x) => `${x.id}: status=${x.status} assigned=${x.assigned} ok=${x.ok}`).join("; ")
+  throw new Error(`Muse 账号池没有可用账号（${detail}）。请重新粘贴 Cookie 或检查工作区分配。`)
+}
+
 export async function importCookies(gateway, cookies, label, { verify = true } = {}) {
   const map = toCookieMap(cookies)
   const missing = missingEssentials(map)
@@ -217,7 +304,9 @@ export async function importCookies(gateway, cookies, label, { verify = true } =
     if (updated.res.ok) {
       ledger[fp] = { ...known, label: label || known.label, at: Date.now() }
       writeLedger(dataDir, ledger)
+      saveCookieBackup(gateway, map, label || known.label)
       const check = verify ? await checkAccount(gateway, session, known.id) : null
+      if (verify) await assertPoolAccountVisible(gateway, session, known.id)
       return { id: known.id, updated: true, label: label || known.label, check }
     }
     if (updated.res.status !== 404) {
@@ -244,10 +333,12 @@ export async function importCookies(gateway, cookies, label, { verify = true } =
     ledger[fp] = { id, label: created?.label || label || "", at: Date.now() }
     writeLedger(dataDir, ledger)
   }
+  saveCookieBackup(gateway, map, label || created?.label || "")
   let check = null
   if (verify) {
     if (!id) throw new Error("Cookie 已导入，但后端没有返回新账号 ID，无法完成账号校验")
     check = await checkAccount(gateway, session, id)
+    await assertPoolAccountVisible(gateway, session, id)
   }
   return { id, updated: false, label: created?.label || label || "", check }
 }
@@ -348,7 +439,7 @@ export function buildBrowserLogin({ gateway, log }) {
   }
 }
 
-export function buildAuthHook({ gateway, log, verifyCookies = true } = {}) {
+export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool = true } = {}) {
   return {
     provider: "muse-proto",
     maxConcurrency: 1,
@@ -407,6 +498,7 @@ export function buildAuthHook({ gateway, log, verifyCookies = true } = {}) {
       // Use the backend's current key, not a stale key Magpie may have kept from
       // an earlier plugin installation or a reset data directory.
       const info = await gateway.ensure()
+      if (verifyPool) await ensureUsablePool(gateway, { log })
       return { baseURL: info.apiBaseUrl, apiKey: info.apiKey }
     },
   }

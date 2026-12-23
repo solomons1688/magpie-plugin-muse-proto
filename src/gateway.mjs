@@ -410,6 +410,11 @@ export function createGateway({ input, options, log = () => {} } = {}) {
   function spawnBackend(py) {
     const env = {
       ...process.env,
+      // The Magpie plugin host injects its global proxy into child processes.
+      // Muse's session/workspace checks must follow the backend's own proxy
+      // settings, not silently inherit Magpie's proxy for another vendor.
+      NO_PROXY: "*",
+      no_proxy: "*",
       ENGINE_BACKEND: "protocol",
       HOST: "127.0.0.1",
       PORT: String(state.port),

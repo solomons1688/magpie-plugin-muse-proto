@@ -1,5 +1,5 @@
 import { createGateway } from "./src/gateway.mjs"
-import { buildAuthHook, ensurePoolReady } from "./src/auth.mjs"
+import { buildAuthHook, ensureUsablePool } from "./src/auth.mjs"
 import { buildConfigHook, buildProviderHook } from "./src/provider.mjs"
 import { buildTools } from "./src/tools.mjs"
 
@@ -18,7 +18,7 @@ export const MuseProtoPlugin = async (input, options) => {
     gateway.start()
     if (gateway.runtime.autoStart) {
       gateway.ensure()
-        .then(() => ensurePoolReady(gateway, { log }))
+        .then(() => ensureUsablePool(gateway, { log }))
         .catch((e) => log("warn", `Muse pool startup check failed: ${e?.message ?? e}`))
     }
   } catch (e) {

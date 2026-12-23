@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7 - 2026-12-24
+
+- Encrypt and keep a Cookie backup in plugin data; automatically restore and re-check it if the backend account pool loses its usable account.
+- Verify after login that the new account is actually visible/enabled/assigned in the backend account list, not merely that the check endpoint returned 200.
+- Before every chat request confirm the pool has a usable account; self-heal from backup or re-check pending accounts instead of returning a bare backend 502.
+- Prevent the Muse backend from inheriting Magpie's global proxy environment; Muse traffic now follows the backend/account proxy settings.
+
 ## 0.1.6 - 2026-12-24
 
 - Verify and lease the Muse workspace immediately after Cookie import/update instead of reporting success with an unusable `assigned=false` pool account.
