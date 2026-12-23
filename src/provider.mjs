@@ -62,8 +62,9 @@ export function buildProviderHook(gateway) {
     id: PROVIDER_ID,
     async models(provider, { auth } = {}) {
       const fallback = provider?.models ?? baseModels()
-      const key = String(auth?.key ?? auth?.access ?? gateway.state.apiKey ?? "").trim()
-      if (!key) return fallback
+      // The local backend has one canonical key stored with its state.
+      const key = String(gateway.state.apiKey ?? "").trim()
+      if (!key || !(auth?.key || auth?.access)) return fallback
       try {
         const info = await gateway.ensure()
         const res = await fetch(`${info.baseUrl}/v1/models`, {

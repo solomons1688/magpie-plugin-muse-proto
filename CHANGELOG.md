@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5 - 2026-12-24
+
+- Always use the bundled backend's current canonical API key in the auth loader and model refresh, instead of a stale key Magpie may retain after reinstall/reload.
+- Recover automatically from `401 invalid_api_key` without asking the user to paste the Muse Cookie again.
+
 ## 0.1.4 - 2026-12-24
 
 - Fix plugin option resolution for the current Magpie host: read only the saved `options` object instead of the legacy `input.magpie.option()` provider-option API.

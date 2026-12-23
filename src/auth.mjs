@@ -351,12 +351,14 @@ export function buildAuthHook({ gateway, log } = {}) {
     },
     async loader(getAuth) {
       const auth = await getAuth()
-      const key = String(auth?.key ?? auth?.access ?? "").trim()
-      if (!key) return {}
+      const storedKey = String(auth?.key ?? auth?.access ?? "").trim()
+      if (!storedKey) return {}
       // The first request after a Magpie/plugin restart must wait for the bundled
       // backend to finish bootstrapping instead of failing with ECONNREFUSED.
-      await gateway.ensure()
-      return { baseURL: gateway.apiBaseUrl(), apiKey: key }
+      // Use the backend's current key, not a stale key Magpie may have kept from
+      // an earlier plugin installation or a reset data directory.
+      const info = await gateway.ensure()
+      return { baseURL: info.apiBaseUrl, apiKey: info.apiKey }
     },
   }
 }

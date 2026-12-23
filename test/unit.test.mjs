@@ -109,11 +109,11 @@ describe("request loader", () => {
     let ensured = 0
     const gateway = {
       state: { apiKey: "backend-key" },
-      ensure: async () => { ensured += 1; return { baseUrl: "http://127.0.0.1:18610" } },
+      ensure: async () => { ensured += 1; return { baseUrl: "http://127.0.0.1:18610", apiBaseUrl: "http://127.0.0.1:18610/v1", apiKey: "backend-key" } },
       apiBaseUrl: () => "http://127.0.0.1:18610/v1",
     }
     const auth = buildAuthHook({ gateway, log: () => {} })
-    const loaded = await auth.loader(async () => ({ key: "backend-key" }))
+    const loaded = await auth.loader(async () => ({ key: "stale-old-key" }))
     expect(ensured).toBe(1)
     expect(loaded).toEqual({ baseURL: "http://127.0.0.1:18610/v1", apiKey: "backend-key" })
   })
