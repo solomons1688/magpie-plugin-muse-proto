@@ -118,3 +118,15 @@ describe("request loader", () => {
     expect(loaded).toEqual({ baseURL: "http://127.0.0.1:18610/v1", apiKey: "backend-key" })
   })
 })
+
+
+describe("default plugin options", () => {
+  test("missing saved options fall back to auto-start and pinned backend", () => {
+    const root = mkdtempSync(join(tmpdir(), "muse-proto-defaults-"))
+    const rt = resolveRuntime({ directory: root }, undefined)
+    expect(rt.autoStart).toBe(true)
+    expect(rt.state.port).toBe(18610)
+    expect(rt.state.backendRepo).toBe("qianhu111/muse2api_bat")
+    expect(rt.state.backendRef).toBe("9c78cb98b83450258646e7f49bc9c8d721c0443f")
+  })
+})

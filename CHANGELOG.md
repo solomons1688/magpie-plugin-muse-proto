@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 - 2026-12-24
+
+- Fix plugin option resolution for the current Magpie host: read only the saved `options` object instead of the legacy `input.magpie.option()` provider-option API.
+- Restore the intended default `autoStart: true` and pinned backend ref when no options were saved in Magpie.
+
 ## 0.1.3 - 2026-12-24
 
 - Wait for the bundled local backend to finish bootstrapping before a chat request, avoiding `ECONNREFUSED` immediately after a plugin update or Magpie restart.

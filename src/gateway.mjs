@@ -21,7 +21,6 @@ import { fileURLToPath } from "node:url"
 
 import {
   authHeaders,
-  magpieOption,
   resolveRuntime,
   saveState,
   sleep,
@@ -274,7 +273,7 @@ export function createGateway({ input, options, log = () => {} } = {}) {
 
   function findSystemPython() {
     if (["1", "true", "yes"].includes(String(process.env.MUSE_PROTO_FORCE_UV || "").toLowerCase())) return null
-    const explicit = options?.pythonPath || magpieOption(input, "pythonPath") || process.env.MUSE_PROTO_PYTHON_PATH || process.env.MUSE_PROTO_PYTHON
+    const explicit = options?.pythonPath || process.env.MUSE_PROTO_PYTHON_PATH || process.env.MUSE_PROTO_PYTHON
     const candidates = []
     if (explicit) candidates.push({ cmd: String(explicit), prefix: [] })
     if (process.platform === "win32") {

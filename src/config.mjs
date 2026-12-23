@@ -32,17 +32,11 @@ export const sleep = (ms, signal) =>
     )
   })
 
-export function magpieOption(input, key) {
-  try {
-    const v = input?.magpie?.option?.(key)
-    return v === undefined || v === null ? undefined : v
-  } catch {
-    return undefined
-  }
-}
-
-function optionValue(input, options, key) {
-  const candidates = [options?.[key], magpieOption(input, key), process.env[`MUSE_PROTO_${key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`]]
+function optionValue(_input, options, key) {
+  // Magpie passes the plugin's saved options as the second argument to the
+  // plugin function. Its legacy input.magpie.option(provider, key) API is for
+  // provider-level boolean options and is not the plugin options map.
+  const candidates = [options?.[key], process.env[`MUSE_PROTO_${key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`]]
   return candidates.find((v) => v !== undefined && v !== null && String(v).trim() !== "")
 }
 
