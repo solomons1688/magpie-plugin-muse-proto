@@ -10,6 +10,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -149,6 +150,51 @@ function processCommandLine(pid) {
     }
   } catch {}
   return ""
+}
+
+function findListeningPid(port) {
+  try {
+    if (process.platform === "linux") {
+      const want = Number(port).toString(16).toUpperCase().padStart(4, "0")
+      const inodes = new Set()
+      for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+        try {
+          const lines = readFileSync(file, "utf8").split("\n").slice(1)
+          for (const line of lines) {
+            const cols = line.trim().split(/\s+/)
+            if (cols.length < 10 || cols[3] !== "0A") continue
+            const localPort = String(cols[1] || "").split(":").pop().toUpperCase()
+            if (localPort === want && cols[9] && cols[9] !== "0") inodes.add(cols[9])
+          }
+        } catch {}
+      }
+      if (inodes.size) {
+        for (const name of readdirSync("/proc")) {
+          if (!/^\d+$/.test(name)) continue
+          try {
+            for (const fd of readdirSync(`/proc/${name}/fd`)) {
+              let target = ""
+              try { target = readlinkSync(`/proc/${name}/fd/${fd}`) } catch { continue }
+              const m = target.match(/^socket:\[(\d+)\]$/)
+              if (m && inodes.has(m[1])) return Number(name)
+            }
+          } catch {}
+        }
+      }
+      return null
+    }
+    if (process.platform === "win32") {
+      const r = spawnSync("netstat", ["-ano"], { encoding: "utf8", timeout: 8000, windowsHide: true })
+      const re = new RegExp(`^\\s*TCP\\s+\\S+:${Number(port)}\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$`, "mi")
+      const m = String(r.stdout || "").match(re)
+      return m ? Number(m[1]) : null
+    }
+    const r = spawnSync("lsof", ["-nP", `-iTCP:${Number(port)}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8", timeout: 5000 })
+    const first = String(r.stdout || "").split(/\s+/).find((x) => /^\d+$/.test(x))
+    return first ? Number(first) : null
+  } catch {
+    return null
+  }
 }
 
 function looksLikeBackendProcess(pid) {
@@ -433,7 +479,8 @@ export function createGateway({ input, options, log = () => {} } = {}) {
   }
 
   async function retireStaleBackend() {
-    const pid = Number(state.pid || 0)
+    let pid = Number(state.pid || 0)
+    if (!pid || !looksLikeBackendProcess(pid)) pid = Number(findListeningPid(state.port) || 0)
     if (!pid || !looksLikeBackendProcess(pid)) {
       info("warn", `old backend process pid=${pid || "none"} could not be verified; keeping it`)
       return false
@@ -611,6 +658,6 @@ export function createGateway({ input, options, log = () => {} } = {}) {
     isHealthy,
     status: () => ({ baseUrl: baseUrl(), port: state.port, healthy: null, pid: ownedPid, lastError }),
     // exposed for tests and for the login module
-    _internal: { installBackend, ensurePythonEnv, patchBackend, findSystemPython, importCheck, isPortOpen, spawnBackend, waitHealthy, ensureUv, venvPython, processCommandLine, looksLikeBackendProcess, retireStaleBackend },
+    _internal: { installBackend, ensurePythonEnv, patchBackend, findSystemPython, importCheck, isPortOpen, spawnBackend, waitHealthy, ensureUv, venvPython, processCommandLine, looksLikeBackendProcess, findListeningPid, retireStaleBackend },
   }
 }

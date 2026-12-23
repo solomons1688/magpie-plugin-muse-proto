@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.9 - 2026-12-24
+
+- When upgrading from an older plugin that did not persist a backend PID, find the existing `uvicorn app.main:app` listener by its port, verify its command line, and retire it before spawning the upgraded backend.
+- Covers Linux `/proc`, Windows `netstat`, and macOS `lsof` so the first upgrade to the tagged runtime is reliable.
+
 ## 0.1.8 - 2026-12-24
 
 - Stamp the spawned backend with a runtime tag and retire the previous verified `uvicorn app.main:app` process on plugin upgrades.

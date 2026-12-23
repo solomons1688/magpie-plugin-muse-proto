@@ -72,6 +72,8 @@ describe("real backend integration", () => {
     // Simulate an upgraded plugin meeting an old, already-running backend.
     // It must safely retire the old uvicorn process and spawn a new tagged one.
     const oldPid = gateway.state.pid
+    // Simulate state written by an older plugin that did not persist pid/runtimeTag.
+    delete gateway.state.pid
     gateway.state.runtimeTag = "old"
     saveState(gateway.paths.dataDir, gateway.state)
     gateway2 = createGateway({
@@ -90,6 +92,7 @@ describe("real backend integration", () => {
     expect(upgraded.reused).toBe(false)
     expect(gateway2.state.runtimeTag).toBe("0.1.8-no-proxy")
     expect(gateway2.state.pid).not.toBe(oldPid)
+    expect(gateway2.state.runtimeTag).toBe("0.1.8-no-proxy")
     expect(await gateway2.isHealthy()).toBe(true)
 
     try { rmSync(root, { recursive: true, force: true }) } catch {}
