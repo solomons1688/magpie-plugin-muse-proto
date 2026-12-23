@@ -27,6 +27,7 @@ import {
 } from "./config.mjs"
 
 const UV_VERSION = "0.14.0"
+const BACKEND_RUNTIME_TAG = "0.1.8-no-proxy"
 const HERE = dirname(fileURLToPath(import.meta.url))
 const COMPAT_SOURCE = resolve(HERE, "..", "python", "plugin_compat.py")
 
@@ -129,6 +130,30 @@ function parsePythonVersion(text) {
   const m = String(text || "").match(/Python\s+(\d+)\.(\d+)/i)
   if (!m) return null
   return { major: Number(m[1]), minor: Number(m[2]) }
+}
+
+function processCommandLine(pid) {
+  if (!pid) return ""
+  try {
+    if (process.platform === "linux") return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ")
+    if (process.platform === "darwin") {
+      return spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", timeout: 5000 }).stdout || ""
+    }
+    if (process.platform === "win32") {
+      const r = spawnSync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`],
+        { encoding: "utf8", timeout: 8000, windowsHide: true },
+      )
+      return r.stdout || ""
+    }
+  } catch {}
+  return ""
+}
+
+function looksLikeBackendProcess(pid) {
+  const cmd = processCommandLine(pid).toLowerCase()
+  return cmd.includes("uvicorn") && (cmd.includes("app.main:app") || cmd.includes("app:app"))
 }
 
 export function createGateway({ input, options, log = () => {} } = {}) {
@@ -407,6 +432,34 @@ export function createGateway({ input, options, log = () => {} } = {}) {
     }
   }
 
+  async function retireStaleBackend() {
+    const pid = Number(state.pid || 0)
+    if (!pid || !looksLikeBackendProcess(pid)) {
+      info("warn", `old backend process pid=${pid || "none"} could not be verified; keeping it`)
+      return false
+    }
+    info("info", `retiring old backend pid=${pid} runtime=${state.runtimeTag || "unversioned"}`)
+    try {
+      if (process.platform === "win32") {
+        spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true, timeout: 10000 })
+      } else {
+        try { process.kill(-pid, "SIGTERM") } catch { process.kill(pid, "SIGTERM") }
+      }
+    } catch {}
+    let end = Date.now() + 8000
+    while (Date.now() < end) {
+      if (!(await isPortOpen(state.port))) return true
+      await sleep(300)
+    }
+    try { process.kill(pid, "SIGKILL") } catch {}
+    end = Date.now() + 5000
+    while (Date.now() < end) {
+      if (!(await isPortOpen(state.port))) return true
+      await sleep(300)
+    }
+    return false
+  }
+
   function spawnBackend(py) {
     const env = {
       ...process.env,
@@ -446,6 +499,7 @@ export function createGateway({ input, options, log = () => {} } = {}) {
     child.unref()
     ownedPid = child.pid
     state.pid = child.pid
+    state.runtimeTag = BACKEND_RUNTIME_TAG
     state.updatedAt = new Date().toISOString()
     saveState(dataDir, state)
     info("info", `gateway spawned pid=${child.pid} port=${state.port}`)
@@ -465,11 +519,29 @@ export function createGateway({ input, options, log = () => {} } = {}) {
     if (pending) return pending
     pending = (async () => {
       try {
-        if (await isHealthy()) return { baseUrl: baseUrl(), apiUrl: baseUrl(), apiBaseUrl: apiBaseUrl(), apiKey: state.apiKey, port: state.port, reused: true }
+        if (await isHealthy()) {
+          if (state.runtimeTag === BACKEND_RUNTIME_TAG) {
+            return { baseUrl: baseUrl(), apiUrl: baseUrl(), apiBaseUrl: apiBaseUrl(), apiKey: state.apiKey, port: state.port, reused: true }
+          }
+          const retired = await retireStaleBackend()
+          if (!retired) {
+            info("warn", "old backend could not be retired; reusing it for now")
+            return { baseUrl: baseUrl(), apiUrl: baseUrl(), apiBaseUrl: apiBaseUrl(), apiKey: state.apiKey, port: state.port, reused: true }
+          }
+        }
         if (!runtime.autoStart) throw new GatewayError("本地 Muse 后端未运行，且插件选项关闭了自动启动")
         await installBackend()
         const py = await ensurePythonEnv()
-        if (await isHealthy()) return { baseUrl: baseUrl(), apiUrl: baseUrl(), apiBaseUrl: apiBaseUrl(), apiKey: state.apiKey, port: state.port, reused: true }
+        if (await isHealthy()) {
+          if (state.runtimeTag === BACKEND_RUNTIME_TAG) {
+            return { baseUrl: baseUrl(), apiUrl: baseUrl(), apiBaseUrl: apiBaseUrl(), apiKey: state.apiKey, port: state.port, reused: true }
+          }
+          const retired = await retireStaleBackend()
+          if (!retired) {
+            info("warn", "old backend could not be retired; reusing it for now")
+            return { baseUrl: baseUrl(), apiUrl: baseUrl(), apiBaseUrl: apiBaseUrl(), apiKey: state.apiKey, port: state.port, reused: true }
+          }
+        }
         if (await isPortOpen(state.port)) {
           throw new GatewayError(`端口 ${state.port} 已被其他程序占用；请在插件选项中把 port 改成别的端口`)
         }
@@ -539,6 +611,6 @@ export function createGateway({ input, options, log = () => {} } = {}) {
     isHealthy,
     status: () => ({ baseUrl: baseUrl(), port: state.port, healthy: null, pid: ownedPid, lastError }),
     // exposed for tests and for the login module
-    _internal: { installBackend, ensurePythonEnv, patchBackend, findSystemPython, importCheck, isPortOpen, spawnBackend, waitHealthy, ensureUv, venvPython },
+    _internal: { installBackend, ensurePythonEnv, patchBackend, findSystemPython, importCheck, isPortOpen, spawnBackend, waitHealthy, ensureUv, venvPython, processCommandLine, looksLikeBackendProcess, retireStaleBackend },
   }
 }

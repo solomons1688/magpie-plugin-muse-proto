@@ -125,6 +125,10 @@ export function ensureState({ input, options, dataDir }) {
     port: resolvePort(input, options),
     backendRepo: resolveBackendRepo(input, options),
     backendRef: resolveBackendRef(input, options),
+    // Keep the spawned backend identity across plugin reloads so an upgraded
+    // runtime can safely retire a stale uvicorn process.
+    pid: Number.isInteger(old.pid) ? old.pid : null,
+    runtimeTag: typeof old.runtimeTag === "string" ? old.runtimeTag : "",
     createdAt: old.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   }

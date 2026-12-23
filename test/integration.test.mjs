@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { createGateway } from "../src/gateway.mjs"
+import { saveState } from "../src/config.mjs"
 import { buildAuthHook, importCookies } from "../src/auth.mjs"
 import { baseModels, buildProviderHook } from "../src/provider.mjs"
 
@@ -11,8 +12,10 @@ const enabled = process.env.MUSE_PROTO_RUN_INTEGRATION === "1"
 const maybe = enabled ? test : test.skip
 
 let gateway
+let gateway2
 
 afterAll(() => {
+  try { gateway2?.shutdownOwned() } catch {}
   try { gateway?.shutdownOwned() } catch {}
 })
 
@@ -65,6 +68,29 @@ describe("real backend integration", () => {
 
     const loginPage = await fetch("http://127.0.0.1:18769/login.html")
     expect(loginPage.status).toBe(200)
+
+    // Simulate an upgraded plugin meeting an old, already-running backend.
+    // It must safely retire the old uvicorn process and spawn a new tagged one.
+    const oldPid = gateway.state.pid
+    gateway.state.runtimeTag = "old"
+    saveState(gateway.paths.dataDir, gateway.state)
+    gateway2 = createGateway({
+      input: { directory: root },
+      options: {
+        dataDir: join(root, "muse-proto"),
+        port: 18769,
+        backendRepo: "qianhu111/muse2api_bat",
+        backendRef: "9c78cb98b83450258646e7f49bc9c8d721c0443f",
+        autoStart: true,
+        keepAlive: false,
+      },
+      log: () => {},
+    })
+    const upgraded = await gateway2.ensure()
+    expect(upgraded.reused).toBe(false)
+    expect(gateway2.state.runtimeTag).toBe("0.1.8-no-proxy")
+    expect(gateway2.state.pid).not.toBe(oldPid)
+    expect(await gateway2.isHealthy()).toBe(true)
 
     try { rmSync(root, { recursive: true, force: true }) } catch {}
   }, 15 * 60 * 1000)

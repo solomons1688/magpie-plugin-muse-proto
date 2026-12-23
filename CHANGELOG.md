@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8 - 2026-12-24
+
+- Stamp the spawned backend with a runtime tag and retire the previous verified `uvicorn app.main:app` process on plugin upgrades.
+- Ensures the no-proxy environment and compatibility patches are applied immediately after upgrading instead of reusing a stale backend process.
+
 ## 0.1.7 - 2026-12-24
 
 - Encrypt and keep a Cookie backup in plugin data; automatically restore and re-check it if the backend account pool loses its usable account.
