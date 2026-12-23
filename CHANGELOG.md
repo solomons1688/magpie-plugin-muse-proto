@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 - 2026-12-24
+
+- Wait for the bundled local backend to finish bootstrapping before a chat request, avoiding `ECONNREFUSED` immediately after a plugin update or Magpie restart.
+
 ## 0.1.2 - 2026-12-24
 
 - Treat repeated Muse logins as one Magpie provider credential; all Muse accounts remain pooled in the local backend.

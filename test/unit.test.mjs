@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 
 import {
+  buildAuthHook,
   fingerprint,
   missingEssentials,
   parseCookieInput,
@@ -96,8 +97,24 @@ describe("plugin entry", () => {
     expect(hooks.auth.provider).toBe("muse-proto")
     expect(hooks.auth.methods.map((x) => x.type)).toEqual(["api", "oauth"])
     expect(hooks.auth.same({ key: "k" }, { access: "k" })).toBe(true)
+    expect(typeof hooks.auth.loader).toBe("function")
     expect(hooks.auth.same({ key: "k1" }, { key: "k2" })).toBe(false)
     expect(hooks.provider.id).toBe("muse-proto")
     expect(Object.keys(hooks.tool).sort()).toEqual(["generate_image", "generate_video", "image_status", "video_status"])
+  })
+})
+
+describe("request loader", () => {
+  test("waits for the bundled backend before serving the first chat request", async () => {
+    let ensured = 0
+    const gateway = {
+      state: { apiKey: "backend-key" },
+      ensure: async () => { ensured += 1; return { baseUrl: "http://127.0.0.1:18610" } },
+      apiBaseUrl: () => "http://127.0.0.1:18610/v1",
+    }
+    const auth = buildAuthHook({ gateway, log: () => {} })
+    const loaded = await auth.loader(async () => ({ key: "backend-key" }))
+    expect(ensured).toBe(1)
+    expect(loaded).toEqual({ baseURL: "http://127.0.0.1:18610/v1", apiKey: "backend-key" })
   })
 })

@@ -353,6 +353,9 @@ export function buildAuthHook({ gateway, log } = {}) {
       const auth = await getAuth()
       const key = String(auth?.key ?? auth?.access ?? "").trim()
       if (!key) return {}
+      // The first request after a Magpie/plugin restart must wait for the bundled
+      // backend to finish bootstrapping instead of failing with ECONNREFUSED.
+      await gateway.ensure()
       return { baseURL: gateway.apiBaseUrl(), apiKey: key }
     },
   }
