@@ -1,0 +1,11 @@
+node_modules/
+.deps/
+.cache/
+data/
+state.json
+*.log
+*.tgz
+*.zip
+.DS_Store
+__pycache__/
+*.pyc

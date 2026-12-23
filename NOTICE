@@ -1,0 +1,12 @@
+This project contains code adapted from:
+
+- magpie-plugin-muse2api by teddyztd (MIT)
+  https://github.com/teddyztd/magpie-plugin-muse2api
+
+- magpie-muse-web by JohnWang (MIT)
+  https://github.com/JohnWangggg/magpie-muse-web
+
+The Python backend is not bundled in this repository. At first run the plugin
+downloads qianhu111/muse2api_bat, a fork of lichao199208/muse2api, to the local
+Magpie data directory. Please review those repositories and their terms before
+use.

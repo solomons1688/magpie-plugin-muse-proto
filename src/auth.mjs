@@ -1,0 +1,348 @@
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { sleep } from "./config.mjs"
+import { AUTH_ICON } from "./provider.mjs"
+import {
+  cleanupProfiles,
+  findBrowser,
+  freePort,
+  killTree,
+  launchBrowser,
+  newProfileDir,
+  removeProfile,
+} from "./login/browser.mjs"
+import { Cdp, readCookies, waitForCdp } from "./login/cdp.mjs"
+
+export const ESSENTIAL_COOKIES = ["hatch_sess"]
+export const LOGIN_URL = "https://muse.ai/"
+export const LOGIN_LIMIT_MS = 15 * 60 * 1000
+const POLL_MS = 1500
+const MUSE_DOMAINS = ["muse.ai", "www.muse.ai"]
+
+export function isMuseCookie(cookie) {
+  const domain = String(cookie?.domain ?? "").replace(/^\./, "").toLowerCase()
+  return MUSE_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))
+}
+
+export function pickMuseCookies(all) {
+  return (Array.isArray(all) ? all : []).filter(
+    (c) => isMuseCookie(c) && typeof c?.name === "string" && c.name && typeof c?.value === "string" && c.value,
+  )
+}
+
+export function missingEssentials(cookies) {
+  const names = new Set(Object.keys(cookies ?? {}))
+  return ESSENTIAL_COOKIES.filter((name) => !names.has(name))
+}
+
+export function toCookieMap(cookies) {
+  const map = {}
+  if (Array.isArray(cookies)) {
+    for (const c of cookies) if (c?.name && typeof c.value === "string") map[String(c.name).trim()] = String(c.value)
+  } else {
+    for (const [k, v] of Object.entries(cookies ?? {})) if (typeof v === "string") map[String(k).trim()] = v
+  }
+  return map
+}
+
+function unquote(value) {
+  const s = String(value ?? "").trim()
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1)
+  return s
+}
+
+/** Accept Cookie header, JSON object, or browser-extension JSON array. */
+export function parseCookieInput(input) {
+  const raw = String(input ?? "").trim().replace(/^cookie\s*:\s*/i, "")
+  if (!raw) return {}
+  if (raw.startsWith("{") || raw.startsWith("[")) {
+    try {
+      const value = JSON.parse(raw)
+      if (Array.isArray(value)) return toCookieMap(value)
+      if (value && typeof value === "object") return toCookieMap(value)
+    } catch {}
+  }
+  const out = {}
+  for (const part of raw.replace(/\r/g, "").split(";")) {
+    const line = part.trim()
+    if (!line) continue
+    let idx = line.indexOf("=")
+    if (idx < 1 && line.includes("\t")) idx = line.indexOf("\t")
+    if (idx < 1) continue
+    const name = line.slice(0, idx).trim()
+    const value = unquote(line.slice(idx + 1).trim())
+    if (name) out[name] = value
+  }
+  return out
+}
+
+export function fingerprint(cookies) {
+  const map = toCookieMap(cookies)
+  const seed = [map.hatch_sess, map.hatch_vml].filter(Boolean).join("|")
+  if (!seed) return ""
+  return createHash("sha256").update(seed).digest("hex").slice(0, 32)
+}
+
+function ledgerPath(dataDir) {
+  return join(dataDir, "account-ledger.json")
+}
+
+export function readLedger(dataDir) {
+  try {
+    const parsed = JSON.parse(readFileSync(ledgerPath(dataDir), "utf8"))
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+export function writeLedger(dataDir, ledger) {
+  mkdirSync(dataDir, { recursive: true })
+  const file = ledgerPath(dataDir)
+  const tmp = `${file}.tmp-${process.pid}`
+  writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, "utf8")
+  renameSync(tmp, file)
+  return true
+}
+
+function cookiePairsFromResponse(res) {
+  const headers = res.headers
+  let values = []
+  if (typeof headers.getSetCookie === "function") values = headers.getSetCookie()
+  if (!values.length) {
+    const one = headers.get("set-cookie")
+    if (one) values = [one]
+  }
+  return values.map((v) => String(v).split(";")[0]).filter(Boolean).join("; ")
+}
+
+export async function adminSession(gateway) {
+  const info = await gateway.ensure()
+  let res
+  try {
+    res = await fetch(`${info.baseUrl}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user: gateway.state.adminUser, password: gateway.state.adminPassword }),
+      signal: AbortSignal.timeout(20_000),
+    })
+  } catch (e) {
+    throw new Error(`连不上本地 Muse 后端：${e?.message ?? e}`)
+  }
+  if (!res.ok) throw new Error(`本地 Muse 管理员登录失败（HTTP ${res.status}）`)
+  const cookie = cookiePairsFromResponse(res)
+  if (!cookie) throw new Error("本地 Muse 后端没有返回管理会话 Cookie")
+  return cookie
+}
+
+async function adminFetch(gateway, sessionCookie, path, init = {}) {
+  const info = await gateway.ensure()
+  const headers = new Headers(init.headers || {})
+  headers.set("cookie", sessionCookie)
+  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json")
+  const res = await fetch(`${info.baseUrl}${path}`, { ...init, headers, signal: AbortSignal.timeout(30_000) })
+  const text = await res.text().catch(() => "")
+  let body = null
+  try { body = text ? JSON.parse(text) : null } catch {}
+  return { res, body, text }
+}
+
+async function listAccounts(gateway, sessionCookie) {
+  const r = await adminFetch(gateway, sessionCookie, "/api/accounts?size=200")
+  if (!r.res.ok) return []
+  return Array.isArray(r.body?.items) ? r.body.items : []
+}
+
+export async function importCookies(gateway, cookies, label) {
+  const map = toCookieMap(cookies)
+  const missing = missingEssentials(map)
+  if (missing.length) throw new Error(`Muse Cookie 缺少 ${missing.join("、")}`)
+  const info = await gateway.ensure()
+  const session = await adminSession(gateway)
+  const dataDir = gateway.paths.dataDir
+  const ledger = readLedger(dataDir)
+  const fp = fingerprint(map)
+  const known = fp ? ledger[fp] : null
+
+  if (known?.id) {
+    const updated = await adminFetch(gateway, session, `/api/accounts/${encodeURIComponent(known.id)}/cookies`, {
+      method: "POST",
+      body: JSON.stringify({ cookies: map }),
+    })
+    if (updated.res.ok) {
+      ledger[fp] = { ...known, label: label || known.label, at: Date.now() }
+      writeLedger(dataDir, ledger)
+      return { id: known.id, updated: true, label: label || known.label }
+    }
+    if (updated.res.status !== 404) {
+      throw new Error(`刷新账号 Cookie 失败（HTTP ${updated.res.status}）：${updated.text.slice(0, 300)}`)
+    }
+  }
+
+  const before = await listAccounts(gateway, session)
+  const ids = new Set(before.map((x) => String(x.id)))
+  const imported = await adminFetch(gateway, session, "/api/accounts/import", {
+    method: "POST",
+    body: JSON.stringify({ cookies: map, label: label || `Muse 登录 ${new Date().toLocaleString("zh-CN")}` }),
+  })
+  if (!imported.res.ok) {
+    throw new Error(`导入账号失败（HTTP ${imported.res.status}）：${imported.text.slice(0, 300)}`)
+  }
+  if (Number(imported.body?.added ?? 0) < 1) {
+    throw new Error("后端没有导入任何 Muse 账号")
+  }
+  const after = await listAccounts(gateway, session)
+  const created = after.find((x) => !ids.has(String(x.id)))
+  const id = created?.id ? String(created.id) : ""
+  if (id && fp) {
+    ledger[fp] = { id, label: created?.label || label || "", at: Date.now() }
+    writeLedger(dataDir, ledger)
+  }
+  return { id, updated: false, label: created?.label || label || "" }
+}
+
+function successCredential(gateway, accountId) {
+  return {
+    type: "success",
+    access: gateway.state.apiKey,
+    refresh: gateway.state.apiKey,
+    expires: Date.now() + 365 * 86_400_000,
+    accountId: accountId ? `muse-proto:${accountId}` : "muse-proto",
+    metadata: { baseUrl: gateway.baseUrl(), accountId: accountId || "" },
+  }
+}
+
+export function startProgressPage() {
+  let state = { title: "正在准备 Muse", detail: "请稍候，插件正在启动本地纯协议后端。" }
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>Muse Proto 登录</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;color:#e6edf7;font:16px/1.7 system-ui,sans-serif}.card{max-width:620px;padding:32px 36px;border:1px solid #22304d;border-radius:16px;background:#111a2e}h1{font-size:22px;margin:0 0 12px}p{margin:8px 0;color:#aebbd0}code{color:#93c5fd}</style></head><body><div class="card"><h1>${escapeHtml(state.title)}</h1><p>${escapeHtml(state.detail)}</p></div></body></html>`
+      return new Response(body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
+    },
+  })
+  return {
+    url: `http://127.0.0.1:${server.port}/`,
+    set(next) { state = { ...state, ...next } },
+    stop() { try { server.stop(true) } catch {} },
+  }
+}
+
+function escapeHtml(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
+}
+
+export function buildBrowserLogin({ gateway, log }) {
+  return async function authorize() {
+    cleanupProfiles(gateway.paths.dataDir)
+    const progress = startProgressPage()
+    return {
+      url: progress.url,
+      instructions: "插件会在 Magpie 所在机器打开独立的 Muse 登录窗口；如该机器没有桌面浏览器，请取消后改用“粘贴 Muse Cookie”登录。",
+      method: "auto",
+      async callback() {
+        let cdp = null
+        let pid = 0
+        let profile = ""
+        try {
+          progress.set({ title: "正在准备本地后端", detail: "首次启动会下载运行环境，可能需要几分钟，请保持页面打开。" })
+          await gateway.ensure()
+          const browser = findBrowser()
+          if (!browser) {
+            return { type: "failed", error: "Magpie 所在机器没有 Chrome/Edge/Chromium/Brave。请改用“粘贴 Muse Cookie（远程 Magpie 推荐）”登录。" }
+          }
+          profile = newProfileDir(gateway.paths.dataDir)
+          const cdpPort = freePort()
+          pid = launchBrowser({ browser, cdpPort, url: LOGIN_URL, profile })
+          const wsUrl = await waitForCdp(cdpPort)
+          cdp = await Cdp.connect(wsUrl)
+          progress.set({ title: "请在弹出的窗口里登录 Muse", detail: "登录成功后窗口会自动关闭，Cookie 会自动写入本地账号池。" })
+
+          const deadline = Date.now() + LOGIN_LIMIT_MS
+          let cookies = []
+          while (Date.now() < deadline) {
+            cookies = pickMuseCookies(await readCookies(cdp))
+            const map = toCookieMap(cookies)
+            if (!missingEssentials(map).length) break
+            progress.set({
+              title: "等待登录完成",
+              detail: `已抓到 ${cookies.length} 个 muse.ai Cookie，还需要 hatch_sess。请在浏览器窗口中完成邮箱验证。`,
+            })
+            await sleep(POLL_MS)
+          }
+          const map = toCookieMap(cookies)
+          const missing = missingEssentials(map)
+          if (missing.length) {
+            return { type: "failed", error: `Muse 登录在 ${Math.round(LOGIN_LIMIT_MS / 60000)} 分钟内没有完成（缺少 ${missing.join("、")}）` }
+          }
+          progress.set({ title: "正在写入账号池", detail: "已拿到 Muse 登录状态，正在导入本地纯协议后端。" })
+          const label = `Muse 网页登录 ${new Date().toLocaleString("zh-CN")}`
+          const imported = await importCookies(gateway, map, label)
+          progress.set({ title: "登录成功", detail: "Muse 已接入，可以关闭这个页面。" })
+          log?.("info", `muse account imported id=${imported.id || "new"} updated=${imported.updated}`)
+          return successCredential(gateway, imported.id)
+        } catch (e) {
+          progress.set({ title: "登录失败", detail: e?.message ?? String(e) })
+          return { type: "failed", error: `Muse 登录失败：${e?.message ?? e}` }
+        } finally {
+          try { cdp?.close() } catch {}
+          killTree(pid)
+          if (profile) removeProfile(profile)
+          progress.stop()
+        }
+      },
+    }
+  }
+}
+
+export function buildAuthHook({ gateway, log } = {}) {
+  return {
+    provider: "muse-proto",
+    maxConcurrency: 1,
+    icon: AUTH_ICON,
+    methods: [
+      {
+        type: "oauth",
+        label: "Muse 账号登录（本机浏览器自动抓 Cookie）",
+        authorize: buildBrowserLogin({ gateway, log }),
+      },
+      {
+        type: "api",
+        label: "粘贴 Muse Cookie（远程 Magpie 推荐）",
+        placeholder: "hatch_sess=...; hatch_vml=...",
+        prompts: [
+          {
+            type: "password",
+            key: "cookie",
+            message: "Muse Cookie（至少含 hatch_sess；可粘贴完整 Cookie 请求头或 JSON）",
+            placeholder: "hatch_sess=...; hatch_vml=...",
+          },
+        ],
+      },
+    ],
+    async authorize(inputs) {
+      try {
+        const map = parseCookieInput(inputs?.cookie ?? inputs?.cookies ?? "")
+        const missing = missingEssentials(map)
+        if (missing.length) return { type: "failed", error: `提供的 Cookie 缺少 ${missing.join("、")}` }
+        const imported = await importCookies(gateway, map, `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`)
+        return {
+          type: "success",
+          key: gateway.state.apiKey,
+          accountId: imported.id ? `muse-proto:${imported.id}` : "muse-proto",
+          metadata: { baseUrl: gateway.baseUrl(), accountId: imported.id || "" },
+        }
+      } catch (e) {
+        return { type: "failed", error: e?.message ?? String(e) }
+      }
+    },
+    async loader(getAuth) {
+      const auth = await getAuth()
+      const key = String(auth?.key ?? auth?.access ?? "").trim()
+      if (!key) return {}
+      return { baseURL: gateway.apiBaseUrl(), apiKey: key }
+    },
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "name": "magpie-plugin-muse-proto",
+  "version": "0.1.0",
+  "description": "Magpie plugin for Muse.ai through a bundled pure-protocol gateway: chat, image and video, with one-time login and a local OpenAI-compatible API.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "python",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "muse",
+    "muse-ai",
+    "muse-spark",
+    "muse-image",
+    "muse-video"
+  ],
+  "author": "solomons1688",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/solomons1688/magpie-plugin-muse-proto.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "bun test test/unit.test.mjs test/tools.test.mjs",
+    "test:integration": "bun test test/integration.test.mjs --timeout 900000"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "magpie": {
+    "name": "Muse Proto",
+    "summary": {
+      "en": "Muse.ai through a bundled pure-protocol gateway: chat, image and video, with a local OpenAI-compatible API.",
+      "zh": "通过内置纯协议网关接入 Muse.ai：对话、图片、视频，并同时提供本地 OpenAI 兼容 API。"
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjNUM0QkZGIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjRTQ1MjlBIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTUiIGZpbGw9InVybCgjZykiLz48cGF0aCBkPSJNMTQgNDdWMjFsMTIuNSAxNUwzOSAyMXYyNiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjYuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTQ5LjUgOS41bDIuMyA2LjIgNi4yIDIuMy02LjIgMi4zLTIuMyA2LjItMi4zLTYuMi02LjItMi4zIDYuMi0yLjN6IiBmaWxsPSIjZmZmIi8+PC9zdmc+",
+    "maxConcurrency": 1,
+    "options": {
+      "port": 18610,
+      "pythonPath": "",
+      "autoStart": true,
+      "keepAlive": true,
+      "backendRepo": "qianhu111/muse2api_bat",
+      "backendRef": "9c78cb98b83450258646e7f49bc9c8d721c0443f"
+    }
+  }
+}
