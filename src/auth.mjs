@@ -209,8 +209,13 @@ async function adminFetch(gateway, sessionCookie, path, init = {}, timeoutMs = 3
 
 async function listAccounts(gateway, sessionCookie) {
   const r = await adminFetch(gateway, sessionCookie, "/api/accounts?size=200")
-  if (!r.res.ok) return []
-  return Array.isArray(r.body?.items) ? r.body.items : []
+  if (!r.res.ok) {
+    throw new Error(`Muse 后端账号列表读取失败（HTTP ${r.res.status}）：${r.text.slice(0, 300)}`)
+  }
+  if (!Array.isArray(r.body?.items)) {
+    throw new Error(`Muse 后端账号列表格式异常：${r.text.slice(0, 300)}`)
+  }
+  return r.body.items
 }
 
 async function checkAccount(gateway, sessionCookie, id) {
@@ -276,6 +281,7 @@ async function ensureUsablePoolUnlocked(gateway, { log } = {}) {
   if (usable(items).length) return usable(items)
 
   const backup = loadCookieBackup(gateway)
+  let restoreError = ""
   if (backup) {
     try {
       log?.("info", "Muse pool has no usable account; restoring the encrypted Cookie backup")
@@ -284,7 +290,8 @@ async function ensureUsablePoolUnlocked(gateway, { log } = {}) {
       items = await listAccounts(gateway, session)
       if (usable(items).length) return usable(items)
     } catch (e) {
-      log?.("warn", `Muse Cookie backup restore failed: ${e?.message ?? e}`)
+      restoreError = e?.message ?? String(e)
+      log?.("warn", `Muse Cookie backup restore failed: ${restoreError}`)
     }
   }
 
@@ -294,7 +301,9 @@ async function ensureUsablePoolUnlocked(gateway, { log } = {}) {
   if (usable(items).length) return usable(items)
   const withCookie = items.filter((x) => x?.enabled !== false && x?.has_cookie)
   if (!withCookie.length) {
-    throw new Error("Muse 账号池中没有任何可读取的 hatch_sess Cookie，请重新粘贴一次最新 Cookie。")
+    const state = `port=${gateway.state?.port ?? "?"} accounts=${items.length}`
+    const restore = restoreError ? `；恢复失败=${restoreError}` : ""
+    throw new Error(`Muse 账号池中没有任何可读取的 hatch_sess Cookie（${state}${restore}）。请重新粘贴一次最新 Cookie。`)
   }
   const detail = withCookie.map((x) => `${x.id}: status=${x.status} assigned=${x.assigned} ok=${x.ok}`).join("; ")
   throw new Error(`Muse 账号池没有可用账号（${detail}）。请重新粘贴 Cookie 或检查工作区分配。`)
@@ -345,9 +354,19 @@ async function importCookiesUnlocked(gateway, cookies, label, { verify = true } 
   if (Number(imported.body?.added ?? 0) < 1) {
     throw new Error("后端没有导入任何 Muse 账号")
   }
-  const after = await listAccounts(gateway, session)
-  const created = after.find((x) => !ids.has(String(x.id)))
+  let after = await listAccounts(gateway, session)
+  let created = after.find((x) => !ids.has(String(x.id)))
+  if (!created) {
+    for (let attempt = 0; attempt < 5 && !created; attempt++) {
+      await sleep(200)
+      after = await listAccounts(gateway, session)
+      created = after.find((x) => !ids.has(String(x.id)))
+    }
+  }
   const id = created?.id ? String(created.id) : ""
+  if (!id) {
+    throw new Error(`Cookie 已导入，但 Muse 后端账号列表里找不到新账号（导入返回 added=${imported.body?.added ?? "?"}，当前列表 ${after.length} 个）`)
+  }
   if (id && fp) {
     ledger[fp] = { id, label: created?.label || label || "", at: Date.now() }
     writeLedger(dataDir, ledger)

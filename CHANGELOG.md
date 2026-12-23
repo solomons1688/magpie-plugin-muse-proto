@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.11 - 2026-12-24
+
+- Never report Cookie login success unless the newly imported account is actually visible in the backend account list.
+- Surface backend account-list HTTP/format errors and include port/account-count/restore diagnostics in pool failures instead of silently treating a failed list request as an empty pool.
+
 ## 0.1.10 - 2026-12-24
 
 - Save a pasted Muse Cookie immediately instead of holding the login button open during the backend's slow, synchronous account check and workspace lease.
