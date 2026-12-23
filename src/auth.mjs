@@ -137,12 +137,12 @@ export async function adminSession(gateway) {
   return cookie
 }
 
-async function adminFetch(gateway, sessionCookie, path, init = {}) {
+async function adminFetch(gateway, sessionCookie, path, init = {}, timeoutMs = 30_000) {
   const info = await gateway.ensure()
   const headers = new Headers(init.headers || {})
   headers.set("cookie", sessionCookie)
   if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json")
-  const res = await fetch(`${info.baseUrl}${path}`, { ...init, headers, signal: AbortSignal.timeout(30_000) })
+  const res = await fetch(`${info.baseUrl}${path}`, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) })
   const text = await res.text().catch(() => "")
   let body = null
   try { body = text ? JSON.parse(text) : null } catch {}
@@ -155,7 +155,50 @@ async function listAccounts(gateway, sessionCookie) {
   return Array.isArray(r.body?.items) ? r.body.items : []
 }
 
-export async function importCookies(gateway, cookies, label) {
+async function checkAccount(gateway, sessionCookie, id) {
+  const r = await adminFetch(
+    gateway,
+    sessionCookie,
+    `/api/accounts/${encodeURIComponent(id)}/check`,
+    { method: "POST" },
+    180_000,
+  )
+  const body = r.body ?? {}
+  if (!r.res.ok) {
+    throw new Error(`Muse 账号校验失败（HTTP ${r.res.status}）：${r.text.slice(0, 300)}`)
+  }
+  if (body.ok === false) {
+    throw new Error(`Muse 账号校验失败：${body.error || body.message || "Cookie 无效或当前网络被 Muse 拒绝"}`)
+  }
+  if (body.assigned === false) {
+    throw new Error(`Muse Cookie 有效，但工作区未分配：${body.message || body.note || "账号可能尚未完成激活或 VM 供货失败"}`)
+  }
+  return body
+}
+
+/** Check/lease any existing checked-out or unverified pool accounts at startup. */
+export async function ensurePoolReady(gateway, { log } = {}) {
+  const session = await adminSession(gateway)
+  const items = await listAccounts(gateway, session)
+  const results = []
+  for (const item of items) {
+    if (item?.enabled === false || !item?.has_cookie) continue
+    if (item?.ok === true && item?.assigned === true) continue
+    const id = String(item?.id || "")
+    if (!id) continue
+    try {
+      const result = await checkAccount(gateway, session, id)
+      log?.("info", `Muse account ${id} verified, assigned=${result.assigned}`)
+      results.push({ id, ok: true, assigned: result.assigned })
+    } catch (e) {
+      log?.("warn", `Muse account ${id} check failed: ${e?.message ?? e}`)
+      results.push({ id, ok: false, error: e?.message ?? String(e) })
+    }
+  }
+  return results
+}
+
+export async function importCookies(gateway, cookies, label, { verify = true } = {}) {
   const map = toCookieMap(cookies)
   const missing = missingEssentials(map)
   if (missing.length) throw new Error(`Muse Cookie 缺少 ${missing.join("、")}`)
@@ -174,7 +217,8 @@ export async function importCookies(gateway, cookies, label) {
     if (updated.res.ok) {
       ledger[fp] = { ...known, label: label || known.label, at: Date.now() }
       writeLedger(dataDir, ledger)
-      return { id: known.id, updated: true, label: label || known.label }
+      const check = verify ? await checkAccount(gateway, session, known.id) : null
+      return { id: known.id, updated: true, label: label || known.label, check }
     }
     if (updated.res.status !== 404) {
       throw new Error(`刷新账号 Cookie 失败（HTTP ${updated.res.status}）：${updated.text.slice(0, 300)}`)
@@ -200,7 +244,12 @@ export async function importCookies(gateway, cookies, label) {
     ledger[fp] = { id, label: created?.label || label || "", at: Date.now() }
     writeLedger(dataDir, ledger)
   }
-  return { id, updated: false, label: created?.label || label || "" }
+  let check = null
+  if (verify) {
+    if (!id) throw new Error("Cookie 已导入，但后端没有返回新账号 ID，无法完成账号校验")
+    check = await checkAccount(gateway, session, id)
+  }
+  return { id, updated: false, label: created?.label || label || "", check }
 }
 
 function successCredential(gateway, accountId) {
@@ -281,7 +330,7 @@ export function buildBrowserLogin({ gateway, log }) {
           }
           progress.set({ title: "正在写入账号池", detail: "已拿到 Muse 登录状态，正在导入本地纯协议后端。" })
           const label = `Muse 网页登录 ${new Date().toLocaleString("zh-CN")}`
-          const imported = await importCookies(gateway, map, label)
+          const imported = await importCookies(gateway, map, label, { verify: verifyCookies })
           progress.set({ title: "登录成功", detail: "Muse 已接入，可以关闭这个页面。" })
           log?.("info", `muse account imported id=${imported.id || "new"} updated=${imported.updated}`)
           return successCredential(gateway, imported.id)
@@ -299,7 +348,7 @@ export function buildBrowserLogin({ gateway, log }) {
   }
 }
 
-export function buildAuthHook({ gateway, log } = {}) {
+export function buildAuthHook({ gateway, log, verifyCookies = true } = {}) {
   return {
     provider: "muse-proto",
     maxConcurrency: 1,
@@ -337,7 +386,7 @@ export function buildAuthHook({ gateway, log } = {}) {
         const map = parseCookieInput(inputs?.cookie ?? inputs?.cookies ?? "")
         const missing = missingEssentials(map)
         if (missing.length) return { type: "failed", error: `提供的 Cookie 缺少 ${missing.join("、")}` }
-        const imported = await importCookies(gateway, map, `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`)
+        const imported = await importCookies(gateway, map, `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`, { verify: verifyCookies })
         return {
           type: "success",
           key: gateway.state.apiKey,

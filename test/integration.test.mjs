@@ -40,9 +40,9 @@ describe("real backend integration", () => {
     expect(ids).toContain("muse-image")
     expect(ids).toContain("muse-video")
 
-    const imported = await importCookies(gateway, { hatch_sess: "dummy-session-for-test" }, "integration test")
+    const imported = await importCookies(gateway, { hatch_sess: "dummy-session-for-test" }, "integration test", { verify: false })
     expect(imported.id).toBeTruthy()
-    const again = await importCookies(gateway, { hatch_sess: "dummy-session-for-test" }, "integration test 2")
+    const again = await importCookies(gateway, { hatch_sess: "dummy-session-for-test" }, "integration test 2", { verify: false })
     expect(again.updated).toBe(true)
     expect(again.id).toBe(imported.id)
 
@@ -53,7 +53,7 @@ describe("real backend integration", () => {
     const body = await content.json()
     expect(body.error?.code ?? body.detail?.error?.code).toBe("not_found")
 
-    const authHook = buildAuthHook({ gateway, log: () => {} })
+    const authHook = buildAuthHook({ gateway, log: () => {}, verifyCookies: false })
     const loginResult = await authHook.authorize({ cookie: "hatch_sess=second-test-cookie; hatch_vml=abc" })
     expect(loginResult.type).toBe("success")
     expect(loginResult.key).toBe(info.apiKey)

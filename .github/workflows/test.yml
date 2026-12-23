@@ -12,4 +12,4 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.5.0"
-      - run: bun test test/unit.test.mjs test/tools.test.mjs
+      - run: bun test test/unit.test.mjs test/tools.test.mjs test/auth.test.mjs

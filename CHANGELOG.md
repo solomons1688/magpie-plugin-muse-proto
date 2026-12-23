@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 - 2026-12-24
+
+- Verify and lease the Muse workspace immediately after Cookie import/update instead of reporting success with an unusable `assigned=false` pool account.
+- On plugin startup, automatically re-check existing unverified or pending-workspace accounts in the local backend.
+
 ## 0.1.5 - 2026-12-24
 
 - Always use the bundled backend's current canonical API key in the auth loader and model refresh, instead of a stale key Magpie may retain after reinstall/reload.
