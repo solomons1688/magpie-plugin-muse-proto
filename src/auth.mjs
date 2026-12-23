@@ -236,6 +236,10 @@ function escapeHtml(v) {
 
 export function buildBrowserLogin({ gateway, log }) {
   return async function authorize() {
+    const browser = findBrowser()
+    if (!browser) {
+      throw new Error("当前 Magpie 所在机器没有 Chrome/Edge/Chromium/Brave，或你正在远程访问 Magpie。请改用第一项“粘贴 Muse Cookie（远程 Magpie 推荐）”。")
+    }
     cleanupProfiles(gateway.paths.dataDir)
     const progress = startProgressPage()
     return {
@@ -249,10 +253,6 @@ export function buildBrowserLogin({ gateway, log }) {
         try {
           progress.set({ title: "正在准备本地后端", detail: "首次启动会下载运行环境，可能需要几分钟，请保持页面打开。" })
           await gateway.ensure()
-          const browser = findBrowser()
-          if (!browser) {
-            return { type: "failed", error: "Magpie 所在机器没有 Chrome/Edge/Chromium/Brave。请改用“粘贴 Muse Cookie（远程 Magpie 推荐）”登录。" }
-          }
           profile = newProfileDir(gateway.paths.dataDir)
           const cdpPort = freePort()
           pid = launchBrowser({ browser, cdpPort, url: LOGIN_URL, profile })
@@ -304,11 +304,6 @@ export function buildAuthHook({ gateway, log } = {}) {
     icon: AUTH_ICON,
     methods: [
       {
-        type: "oauth",
-        label: "Muse 账号登录（本机浏览器自动抓 Cookie）",
-        authorize: buildBrowserLogin({ gateway, log }),
-      },
-      {
         type: "api",
         label: "粘贴 Muse Cookie（远程 Magpie 推荐）",
         placeholder: "hatch_sess=...; hatch_vml=...",
@@ -320,6 +315,11 @@ export function buildAuthHook({ gateway, log } = {}) {
             placeholder: "hatch_sess=...; hatch_vml=...",
           },
         ],
+      },
+      {
+        type: "oauth",
+        label: "仅本机桌面：打开本机登录窗口（远程 Magpie 不可用）",
+        authorize: buildBrowserLogin({ gateway, log }),
       },
     ],
     async authorize(inputs) {
