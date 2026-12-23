@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.10 - 2026-12-24
+
+- Save a pasted Muse Cookie immediately instead of holding the login button open during the backend's slow, synchronous account check and workspace lease.
+- Serialize login/import and request-time pool recovery so they cannot run two blocking `/check` operations at once.
+- Remove the automatic startup pool check that could race with a manual login and make the first click look unresponsive.
+- Treat only `ok=true` and `assigned=true` accounts as usable; workspace verification is deferred to the request loader before the first model call.
+
 ## 0.1.9 - 2026-12-24
 
 - When upgrading from an older plugin that did not persist a backend PID, find the existing `uvicorn app.main:app` listener by its port, verify its command line, and retire it before spawning the upgraded backend.

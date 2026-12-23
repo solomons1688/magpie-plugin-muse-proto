@@ -56,7 +56,7 @@ describe("real backend integration", () => {
     const body = await content.json()
     expect(body.error?.code ?? body.detail?.error?.code).toBe("not_found")
 
-    const authHook = buildAuthHook({ gateway, log: () => {}, verifyCookies: false })
+    const authHook = buildAuthHook({ gateway, log: () => {}, verifyCookies: false, verifyPool: false })
     const loginResult = await authHook.authorize({ cookie: "hatch_sess=second-test-cookie; hatch_vml=abc" })
     expect(loginResult.type).toBe("success")
     expect(loginResult.key).toBe(info.apiKey)

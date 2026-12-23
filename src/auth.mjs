@@ -20,6 +20,21 @@ export const LOGIN_URL = "https://muse.ai/"
 export const LOGIN_LIMIT_MS = 15 * 60 * 1000
 const POLL_MS = 1500
 const MUSE_DOMAINS = ["muse.ai", "www.muse.ai"]
+const poolQueues = new WeakMap()
+
+// The backend's account check endpoint performs synchronous network/provisioning
+// work inside FastAPI's event loop. Never start two pool mutations at once from
+// this plugin instance; login and request-time recovery must queue, not race.
+function serialPool(gateway, task) {
+  let queue = poolQueues.get(gateway)
+  if (!queue) {
+    queue = { tail: Promise.resolve() }
+    poolQueues.set(gateway, queue)
+  }
+  const run = queue.tail.catch(() => {}).then(task)
+  queue.tail = run.catch(() => {})
+  return run
+}
 
 export function isMuseCookie(cookie) {
   const domain = String(cookie?.domain ?? "").replace(/^\./, "").toLowerCase()
@@ -248,23 +263,23 @@ async function assertPoolAccountVisible(gateway, session, id) {
   if (item.enabled === false || !item.has_cookie) {
     throw new Error("Muse 账号未被后端标记为已启用或 Cookie 不可读取")
   }
-  if (item.assigned === false) {
+  if (item.assigned !== true) {
     throw new Error("Muse 账号工作区仍未分配，暂时无法用于生成")
   }
   return item
 }
 
-export async function ensureUsablePool(gateway, { log } = {}) {
+async function ensureUsablePoolUnlocked(gateway, { log } = {}) {
   let session = await adminSession(gateway)
   let items = await listAccounts(gateway, session)
-  const usable = (list) => list.filter((x) => x?.enabled !== false && x?.has_cookie && x?.assigned !== false)
+  const usable = (list) => list.filter((x) => x?.enabled !== false && x?.ok !== false && x?.has_cookie && x?.assigned === true)
   if (usable(items).length) return usable(items)
 
   const backup = loadCookieBackup(gateway)
   if (backup) {
     try {
       log?.("info", "Muse pool has no usable account; restoring the encrypted Cookie backup")
-      await importCookies(gateway, backup.cookies, backup.label || "Muse Cookie backup", { verify: true })
+      await importCookiesUnlocked(gateway, backup.cookies, backup.label || "Muse Cookie backup", { verify: true })
       session = await adminSession(gateway)
       items = await listAccounts(gateway, session)
       if (usable(items).length) return usable(items)
@@ -285,7 +300,11 @@ export async function ensureUsablePool(gateway, { log } = {}) {
   throw new Error(`Muse 账号池没有可用账号（${detail}）。请重新粘贴 Cookie 或检查工作区分配。`)
 }
 
-export async function importCookies(gateway, cookies, label, { verify = true } = {}) {
+export function ensureUsablePool(gateway, options = {}) {
+  return serialPool(gateway, () => ensureUsablePoolUnlocked(gateway, options))
+}
+
+async function importCookiesUnlocked(gateway, cookies, label, { verify = true } = {}) {
   const map = toCookieMap(cookies)
   const missing = missingEssentials(map)
   if (missing.length) throw new Error(`Muse Cookie 缺少 ${missing.join("、")}`)
@@ -341,6 +360,10 @@ export async function importCookies(gateway, cookies, label, { verify = true } =
     await assertPoolAccountVisible(gateway, session, id)
   }
   return { id, updated: false, label: created?.label || label || "", check }
+}
+
+export function importCookies(gateway, cookies, label, options = {}) {
+  return serialPool(gateway, () => importCookiesUnlocked(gateway, cookies, label, options))
 }
 
 function successCredential(gateway, accountId) {
@@ -461,7 +484,7 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
           {
             type: "password",
             key: "cookie",
-            message: "Muse Cookie（至少含 hatch_sess；可粘贴完整 Cookie 请求头或 JSON）",
+            message: "Muse Cookie（至少含 hatch_sess；首次对话时自动校验）",
             placeholder: "hatch_sess=...; hatch_vml=...",
           },
         ],
@@ -477,7 +500,10 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
         const map = parseCookieInput(inputs?.cookie ?? inputs?.cookies ?? "")
         const missing = missingEssentials(map)
         if (missing.length) return { type: "failed", error: `提供的 Cookie 缺少 ${missing.join("、")}` }
-        const imported = await importCookies(gateway, map, `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`, { verify: verifyCookies })
+        // Do not hold the login button open while the backend synchronously
+        // verifies/leases the workspace. Save immediately; the request loader
+        // performs the verified pool check before the first model request.
+        const imported = await importCookies(gateway, map, `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`, { verify: false })
         return {
           type: "success",
           key: gateway.state.apiKey,
