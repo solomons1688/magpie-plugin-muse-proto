@@ -108,18 +108,58 @@ function backupPath(dataDir) {
   return join(dataDir, "cookie-backup.bin")
 }
 
+function encryptBackupPayload(secret, cookies, label) {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv("aes-256-gcm", createHash("sha256").update(String(secret || "muse-proto")).digest(), iv)
+  const payload = Buffer.from(JSON.stringify({ cookies: toCookieMap(cookies), label: label || "" }), "utf8")
+  const data = Buffer.concat([cipher.update(payload), cipher.final()])
+  return {
+    v: 1,
+    iv: iv.toString("base64"),
+    tag: cipher.getAuthTag().toString("base64"),
+    data: data.toString("base64"),
+  }
+}
+
+function decryptBackupEnvelope(raw, secret) {
+  try {
+    if (!raw || raw.v !== 1) return null
+    const decipher = createDecipheriv("aes-256-gcm", createHash("sha256").update(String(secret || "muse-proto")).digest(), Buffer.from(raw.iv, "base64"))
+    decipher.setAuthTag(Buffer.from(raw.tag, "base64"))
+    const plain = Buffer.concat([decipher.update(Buffer.from(raw.data, "base64")), decipher.final()])
+    const parsed = JSON.parse(plain.toString("utf8"))
+    const cookies = toCookieMap(parsed?.cookies)
+    return missingEssentials(cookies).length ? null : { cookies, label: String(parsed?.label || "") }
+  } catch {
+    return null
+  }
+}
+
+export function encodeCookieBackupToken(cookies, label, secret) {
+  try {
+    return `mpb1.${Buffer.from(JSON.stringify(encryptBackupPayload(secret, cookies, label)), "utf8").toString("base64url")}`
+  } catch {
+    return ""
+  }
+}
+
+export function decodeCookieBackupToken(token, secrets = []) {
+  try {
+    const value = String(token || "")
+    if (!value.startsWith("mpb1.")) return null
+    const raw = JSON.parse(Buffer.from(value.slice(5), "base64url").toString("utf8"))
+    for (const secret of secrets) {
+      if (!secret) continue
+      const decoded = decryptBackupEnvelope(raw, secret)
+      if (decoded) return decoded
+    }
+  } catch {}
+  return null
+}
+
 export function saveCookieBackup(gateway, cookies, label) {
   try {
-    const iv = randomBytes(12)
-    const cipher = createCipheriv("aes-256-gcm", backupKey(gateway), iv)
-    const payload = Buffer.from(JSON.stringify({ cookies: toCookieMap(cookies), label: label || "" }), "utf8")
-    const data = Buffer.concat([cipher.update(payload), cipher.final()])
-    const envelope = {
-      v: 1,
-      iv: iv.toString("base64"),
-      tag: cipher.getAuthTag().toString("base64"),
-      data: data.toString("base64"),
-    }
+    const envelope = encryptBackupPayload(gateway.state.sessionSecret || "muse-proto", cookies, label)
     mkdirSync(gateway.paths.dataDir, { recursive: true })
     writeFileSync(backupPath(gateway.paths.dataDir), JSON.stringify(envelope), { encoding: "utf8", mode: 0o600 })
     return true
@@ -130,14 +170,7 @@ export function saveCookieBackup(gateway, cookies, label) {
 
 export function loadCookieBackup(gateway) {
   try {
-    const raw = JSON.parse(readFileSync(backupPath(gateway.paths.dataDir), "utf8"))
-    if (!raw || raw.v !== 1) return null
-    const decipher = createDecipheriv("aes-256-gcm", backupKey(gateway), Buffer.from(raw.iv, "base64"))
-    decipher.setAuthTag(Buffer.from(raw.tag, "base64"))
-    const plain = Buffer.concat([decipher.update(Buffer.from(raw.data, "base64")), decipher.final()])
-    const parsed = JSON.parse(plain.toString("utf8"))
-    const cookies = toCookieMap(parsed?.cookies)
-    return missingEssentials(cookies).length ? null : { cookies, label: String(parsed?.label || "") }
+    return decryptBackupEnvelope(JSON.parse(readFileSync(backupPath(gateway.paths.dataDir), "utf8")), gateway.state.sessionSecret || "muse-proto")
   } catch {
     return null
   }
@@ -274,7 +307,7 @@ async function assertPoolAccountVisible(gateway, session, id) {
   return item
 }
 
-async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo } = {}) {
+async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo, inlineBackup, backupSecrets = [] } = {}) {
   let session = await adminSession(gateway)
   let items = await listAccounts(gateway, session)
   const usable = (list) => list.filter((x) => x?.enabled !== false && x?.ok !== false && x?.has_cookie && x?.assigned === true)
@@ -282,18 +315,33 @@ async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo } = {}) {
 
   const backupExists = existsSync(backupPath(gateway.paths.dataDir))
   const backup = loadCookieBackup(gateway)
-  const backupStatus = !backupExists ? "missing" : backup ? "loaded" : "unreadable"
-  let restoreError = ""
-  if (backup) {
+  const backups = []
+  const sourceStatus = [`file=${!backupExists ? "missing" : backup ? "loaded" : "unreadable"}`]
+  if (backup) backups.push({ ...backup, source: "file" })
+  if (inlineBackup) {
+    const decoded = decodeCookieBackupToken(inlineBackup, backupSecrets)
+    sourceStatus.push(`inline=${decoded ? "loaded" : "unreadable"}`)
+    if (decoded) backups.push({ ...decoded, source: "inline" })
+  } else {
+    sourceStatus.push("inline=none")
+  }
+
+  const seenFingerprints = new Set()
+  const restoreErrors = []
+  for (const candidate of backups) {
+    const fp = fingerprint(candidate.cookies)
+    if (fp && seenFingerprints.has(fp)) continue
+    if (fp) seenFingerprints.add(fp)
     try {
-      log?.("info", "Muse pool has no usable account; restoring the encrypted Cookie backup")
-      await importCookiesUnlocked(gateway, backup.cookies, backup.label || "Muse Cookie backup", { verify: true })
+      log?.("info", `Muse pool has no usable account; restoring ${candidate.source} Cookie backup`)
+      await importCookiesUnlocked(gateway, candidate.cookies, candidate.label || "Muse Cookie backup", { verify: true })
       session = await adminSession(gateway)
       items = await listAccounts(gateway, session)
       if (usable(items).length) return usable(items)
     } catch (e) {
-      restoreError = e?.message ?? String(e)
-      log?.("warn", `Muse Cookie backup restore failed: ${restoreError}`)
+      const message = e?.message ?? String(e)
+      restoreErrors.push(`${candidate.source}: ${message}`)
+      log?.("warn", `Muse Cookie ${candidate.source} backup restore failed: ${message}`)
     }
   }
 
@@ -303,8 +351,8 @@ async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo } = {}) {
   if (usable(items).length) return usable(items)
   const withCookie = items.filter((x) => x?.enabled !== false && x?.has_cookie)
   if (!withCookie.length) {
-    const state = `port=${gateway.state?.port ?? "?"} accounts=${items.length} pid=${gateway.state?.pid ?? "?"} reused=${ensureInfo?.reused ?? "?"} backup=${backupStatus} dataDir=${gateway.paths?.dataDir ?? "?"}`
-    const restore = restoreError ? `；恢复失败=${restoreError}` : ""
+    const state = `port=${gateway.state?.port ?? "?"} accounts=${items.length} pid=${gateway.state?.pid ?? "?"} reused=${ensureInfo?.reused ?? "?"} backup=${sourceStatus.join(",")} dataDir=${gateway.paths?.dataDir ?? "?"}`
+    const restore = restoreErrors.length ? `；恢复失败=${restoreErrors.join(" | ")}` : ""
     throw new Error(`Muse 账号池中没有任何可读取的 hatch_sess Cookie（${state}${restore}）。请重新粘贴一次最新 Cookie。`)
   }
   const detail = withCookie.map((x) => `${x.id}: status=${x.status} assigned=${x.assigned} ok=${x.ok}`).join("; ")
@@ -387,7 +435,7 @@ export function importCookies(gateway, cookies, label, options = {}) {
   return serialPool(gateway, () => importCookiesUnlocked(gateway, cookies, label, options))
 }
 
-function successCredential(gateway, accountId) {
+function successCredential(gateway, accountId, cookieBackup = "") {
   return {
     type: "success",
     access: gateway.state.apiKey,
@@ -396,7 +444,7 @@ function successCredential(gateway, accountId) {
     // The backend itself pools all Muse accounts, so Magpie needs one provider credential only.
     accountId: "Muse Proto",
     uid: "muse-proto",
-    metadata: { baseUrl: gateway.baseUrl(), backendAccountId: accountId || "" },
+    metadata: { baseUrl: gateway.baseUrl(), backendAccountId: accountId || "", ...(cookieBackup ? { cookieBackup } : {}) },
   }
 }
 
@@ -466,9 +514,10 @@ export function buildBrowserLogin({ gateway, log }) {
           progress.set({ title: "正在写入账号池", detail: "已拿到 Muse 登录状态，正在导入本地纯协议后端。" })
           const label = `Muse 网页登录 ${new Date().toLocaleString("zh-CN")}`
           const imported = await importCookies(gateway, map, label, { verify: verifyCookies })
+          const cookieBackup = encodeCookieBackupToken(map, label, gateway.state.apiKey)
           progress.set({ title: "登录成功", detail: "Muse 已接入，可以关闭这个页面。" })
           log?.("info", `muse account imported id=${imported.id || "new"} updated=${imported.updated}`)
-          return successCredential(gateway, imported.id)
+          return successCredential(gateway, imported.id, cookieBackup)
         } catch (e) {
           progress.set({ title: "登录失败", detail: e?.message ?? String(e) })
           return { type: "failed", error: `Muse 登录失败：${e?.message ?? e}` }
@@ -524,13 +573,15 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
         // Do not hold the login button open while the backend synchronously
         // verifies/leases the workspace. Save immediately; the request loader
         // performs the verified pool check before the first model request.
-        const imported = await importCookies(gateway, map, `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`, { verify: false })
+        const label = `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`
+        const imported = await importCookies(gateway, map, label, { verify: false })
+        const cookieBackup = encodeCookieBackupToken(map, label, gateway.state.apiKey)
         return {
           type: "success",
           key: gateway.state.apiKey,
           accountId: "Muse Proto",
           uid: "muse-proto",
-          metadata: { baseUrl: gateway.baseUrl(), backendAccountId: imported.id || "" },
+          metadata: { baseUrl: gateway.baseUrl(), backendAccountId: imported.id || "", ...(cookieBackup ? { cookieBackup } : {}) },
         }
       } catch (e) {
         return { type: "failed", error: e?.message ?? String(e) }
@@ -545,7 +596,11 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
       // Use the backend's current key, not a stale key Magpie may have kept from
       // an earlier plugin installation or a reset data directory.
       const info = await gateway.ensure()
-      if (verifyPool) await ensureUsablePool(gateway, { log, ensureInfo: info })
+      if (verifyPool) {
+        const inlineBackup = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata.cookieBackup : ""
+        const backupSecrets = [storedKey, info.apiKey, gateway.state?.apiKey].map((x) => String(x || "").trim()).filter(Boolean)
+        await ensureUsablePool(gateway, { log, ensureInfo: info, inlineBackup, backupSecrets })
+      }
       return { baseURL: info.apiBaseUrl, apiKey: info.apiKey }
     },
   }

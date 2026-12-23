@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.13 - 2026-12-24
+
+- Store an encrypted Cookie backup token in the Magpie credential metadata as well as on disk.
+- Before a model request, if the backend account pool is empty, decrypt and re-import that credential token automatically. This restores the account even when the plugin host kills the backend and the backend SQLite database is lost between logins and requests.
+
 ## 0.1.12 - 2026-12-24
 
 - Include backend PID, ensure reuse state, encrypted Cookie backup status, and plugin data directory in empty-pool diagnostics to identify runtime/data-directory mismatches.

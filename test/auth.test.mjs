@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -40,7 +40,10 @@ const server = Bun.serve({
         activeChecks -= 1
       }
     }
-    if (url.pathname === "/api/accounts/acc1/cookies" && req.method === "POST") return Response.json({ ok: true, id: "acc1" })
+    if (url.pathname === "/api/accounts/acc1/cookies" && req.method === "POST") {
+      if (!listItems.some((item) => item.id === "acc1")) return new Response("not found", { status: 404 })
+      return Response.json({ ok: true, id: "acc1" })
+    }
     return new Response("not found", { status: 404 })
   },
 })
@@ -94,5 +97,26 @@ describe("cookie import verification", () => {
     expect(secondPool).toHaveLength(1)
     expect(checkCalls).toBe(1)
     expect(maxActiveChecks).toBe(1)
+  })
+
+  test("can restore from the encrypted credential token after the backend database is lost", async () => {
+    resetServer()
+    const auth = buildAuthHook({ gateway, log: () => {}, verifyPool: true })
+    const login = await auth.authorize({ cookie: "hatch_sess=inline-restore-cookie" })
+    expect(login.type).toBe("success")
+    expect(typeof login.metadata.cookieBackup).toBe("string")
+    expect(login.metadata.cookieBackup.startsWith("mpb1.")).toBe(true)
+
+    resetServer()
+    rmSync(join(gateway.paths.dataDir, "cookie-backup.bin"), { force: true })
+    checkDelay = 50
+    const pool = await ensureUsablePool(gateway, {
+      log: () => {},
+      inlineBackup: login.metadata.cookieBackup,
+      backupSecrets: [login.key],
+    })
+    expect(pool).toHaveLength(1)
+    expect(pool[0].assigned).toBe(true)
+    expect(checkCalls).toBe(1)
   })
 })
