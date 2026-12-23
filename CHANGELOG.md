@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12 - 2026-12-24
+
+- Include backend PID, ensure reuse state, encrypted Cookie backup status, and plugin data directory in empty-pool diagnostics to identify runtime/data-directory mismatches.
+
 ## 0.1.11 - 2026-12-24
 
 - Never report Cookie login success unless the newly imported account is actually visible in the backend account list.

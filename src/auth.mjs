@@ -274,13 +274,15 @@ async function assertPoolAccountVisible(gateway, session, id) {
   return item
 }
 
-async function ensureUsablePoolUnlocked(gateway, { log } = {}) {
+async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo } = {}) {
   let session = await adminSession(gateway)
   let items = await listAccounts(gateway, session)
   const usable = (list) => list.filter((x) => x?.enabled !== false && x?.ok !== false && x?.has_cookie && x?.assigned === true)
   if (usable(items).length) return usable(items)
 
+  const backupExists = existsSync(backupPath(gateway.paths.dataDir))
   const backup = loadCookieBackup(gateway)
+  const backupStatus = !backupExists ? "missing" : backup ? "loaded" : "unreadable"
   let restoreError = ""
   if (backup) {
     try {
@@ -301,7 +303,7 @@ async function ensureUsablePoolUnlocked(gateway, { log } = {}) {
   if (usable(items).length) return usable(items)
   const withCookie = items.filter((x) => x?.enabled !== false && x?.has_cookie)
   if (!withCookie.length) {
-    const state = `port=${gateway.state?.port ?? "?"} accounts=${items.length}`
+    const state = `port=${gateway.state?.port ?? "?"} accounts=${items.length} pid=${gateway.state?.pid ?? "?"} reused=${ensureInfo?.reused ?? "?"} backup=${backupStatus} dataDir=${gateway.paths?.dataDir ?? "?"}`
     const restore = restoreError ? `；恢复失败=${restoreError}` : ""
     throw new Error(`Muse 账号池中没有任何可读取的 hatch_sess Cookie（${state}${restore}）。请重新粘贴一次最新 Cookie。`)
   }
@@ -543,7 +545,7 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
       // Use the backend's current key, not a stale key Magpie may have kept from
       // an earlier plugin installation or a reset data directory.
       const info = await gateway.ensure()
-      if (verifyPool) await ensureUsablePool(gateway, { log })
+      if (verifyPool) await ensureUsablePool(gateway, { log, ensureInfo: info })
       return { baseURL: info.apiBaseUrl, apiKey: info.apiKey }
     },
   }
