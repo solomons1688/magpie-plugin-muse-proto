@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.15 - 2026-12-24
+
+- Fix the root cause of failed Cookie logins: Magpie reads `authorize` from `auth.methods[].authorize`, not from the top-level auth hook. Move the Cookie handler onto the `api` method so Magpie actually validates/imports the Cookie instead of saving the pasted Cookie as an API key.
+- Treat all Muse Proto credentials as one pooled account so a correct login replaces legacy credentials whose stored key was mistakenly the pasted Cookie.
+- Self-heal existing broken credentials whose metadata still contains the original pasted Cookie.
+
 ## 0.1.14 - 2026-12-24
 
 - Verify the encrypted Cookie backup file is actually written during login; fail login with the underlying error instead of silently reporting success.

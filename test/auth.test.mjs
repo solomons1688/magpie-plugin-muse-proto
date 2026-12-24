@@ -85,7 +85,7 @@ describe("cookie import verification", () => {
     resetServer()
     checkDelay = 150
     const auth = buildAuthHook({ gateway, log: () => {}, verifyPool: true })
-    const login = await auth.authorize({ cookie: "hatch_sess=slow-cookie" })
+    const login = await auth.methods[0].authorize({ cookie: "hatch_sess=slow-cookie" })
     expect(login.type).toBe("success")
     expect(checkCalls).toBe(0)
 
@@ -102,7 +102,7 @@ describe("cookie import verification", () => {
   test("can restore from the encrypted credential token after the backend database is lost", async () => {
     resetServer()
     const auth = buildAuthHook({ gateway, log: () => {}, verifyPool: true })
-    const login = await auth.authorize({ cookie: "hatch_sess=inline-restore-cookie" })
+    const login = await auth.methods[0].authorize({ cookie: "hatch_sess=inline-restore-cookie" })
     expect(login.type).toBe("success")
     expect(typeof login.metadata.cookieBackup).toBe("string")
     expect(login.metadata.cookieBackup.startsWith("mpb1.")).toBe(true)
@@ -114,6 +114,16 @@ describe("cookie import verification", () => {
       log: () => {},
       inlineBackup: login.metadata.cookieBackup,
       backupSecrets: [login.key],
+    })
+    expect(pool).toHaveLength(1)
+    expect(pool[0].assigned).toBe(true)
+    expect(checkCalls).toBe(1)
+  })
+  test("restores a legacy credential whose metadata still holds the paste input", async () => {
+    resetServer()
+    const pool = await ensureUsablePool(gateway, {
+      log: () => {},
+      legacyCookies: { hatch_sess: "legacy-cookie" },
     })
     expect(pool).toHaveLength(1)
     expect(pool[0].assigned).toBe(true)

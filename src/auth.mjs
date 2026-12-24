@@ -315,7 +315,7 @@ async function assertPoolAccountVisible(gateway, session, id) {
   return item
 }
 
-async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo, inlineBackup, backupSecrets = [], diag = {} } = {}) {
+async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo, inlineBackup, backupSecrets = [], legacyCookies = null, diag = {} } = {}) {
   let session = await adminSession(gateway)
   let items = await listAccounts(gateway, session)
   const usable = (list) => list.filter((x) => x?.enabled !== false && x?.ok !== false && x?.has_cookie && x?.assigned === true)
@@ -332,6 +332,10 @@ async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo, inlineBackup
     if (decoded) backups.push({ ...decoded, source: "inline" })
   } else {
     sourceStatus.push("inline=none")
+  }
+  if (legacyCookies && !missingEssentials(legacyCookies).length) {
+    sourceStatus.push("legacy=loaded")
+    backups.push({ cookies: legacyCookies, label: "Muse 旧版登录 Cookie", source: "legacy" })
   }
 
   const seenFingerprints = new Set()
@@ -579,7 +583,9 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
       const ka = String(a?.key ?? a?.access ?? "").trim()
       const kb = String(b?.key ?? b?.access ?? "").trim()
       if (!ka || !kb) return undefined
-      return ka === kb
+      // Every Muse Proto credential points at the same pooled backend. This
+      // also replaces legacy credentials that stored the pasted Cookie as key.
+      return true
     },
     methods: [
       {
@@ -594,6 +600,37 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
             placeholder: "hatch_sess=...; hatch_vml=...",
           },
         ],
+      authorize: async (inputs) => {
+      try {
+          const map = parseCookieInput(inputs?.cookie ?? inputs?.cookies ?? "")
+          const missing = missingEssentials(map)
+          if (missing.length) return { type: "failed", error: `提供的 Cookie 缺少 ${missing.join("、")}` }
+          // Do not hold the login button open while the backend synchronously
+          // verifies/leases the workspace. Save immediately; the request loader
+          // performs the verified pool check before the first model request.
+          const label = `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`
+          const imported = await importCookies(gateway, map, label, { verify: false })
+          let backupFileBytes = 0
+          try {
+            backupFileBytes = statSync(join(gateway.paths.dataDir, "cookie-backup.bin")).size
+          } catch {}
+          const cookieBackup = encodeCookieBackupToken(map, label, gateway.state.apiKey)
+          if (!cookieBackup) {
+            return { type: "failed", error: `Cookie 备份令牌生成失败：${lastBackupError || "empty"}` }
+          }
+          const snap = writeLoginSnapshot(gateway, { backupFileBytes, tokenBytes: Buffer.byteLength(cookieBackup), accountId: imported.id || "" })
+          log?.("info", `muse login backup fileBytes=${backupFileBytes} tokenBytes=${Buffer.byteLength(cookieBackup)} snap=${JSON.stringify(snap)}`)
+          return {
+            type: "success",
+            key: gateway.state.apiKey,
+            accountId: "Muse Proto",
+            uid: "muse-proto",
+            metadata: { baseUrl: gateway.baseUrl(), backendAccountId: imported.id || "", ...(cookieBackup ? { cookieBackup } : {}) },
+          }
+        } catch (e) {
+          return { type: "failed", error: e?.message ?? String(e) }
+        }
+        },
       },
       {
         type: "oauth",
@@ -601,37 +638,6 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
         authorize: buildBrowserLogin({ gateway, log }),
       },
     ],
-    async authorize(inputs) {
-      try {
-        const map = parseCookieInput(inputs?.cookie ?? inputs?.cookies ?? "")
-        const missing = missingEssentials(map)
-        if (missing.length) return { type: "failed", error: `提供的 Cookie 缺少 ${missing.join("、")}` }
-        // Do not hold the login button open while the backend synchronously
-        // verifies/leases the workspace. Save immediately; the request loader
-        // performs the verified pool check before the first model request.
-        const label = `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`
-        const imported = await importCookies(gateway, map, label, { verify: false })
-        let backupFileBytes = 0
-        try {
-          backupFileBytes = statSync(join(gateway.paths.dataDir, "cookie-backup.bin")).size
-        } catch {}
-        const cookieBackup = encodeCookieBackupToken(map, label, gateway.state.apiKey)
-        if (!cookieBackup) {
-          return { type: "failed", error: `Cookie 备份令牌生成失败：${lastBackupError || "empty"}` }
-        }
-        const snap = writeLoginSnapshot(gateway, { backupFileBytes, tokenBytes: Buffer.byteLength(cookieBackup), accountId: imported.id || "" })
-        log?.("info", `muse login backup fileBytes=${backupFileBytes} tokenBytes=${Buffer.byteLength(cookieBackup)} snap=${JSON.stringify(snap)}`)
-        return {
-          type: "success",
-          key: gateway.state.apiKey,
-          accountId: "Muse Proto",
-          uid: "muse-proto",
-          metadata: { baseUrl: gateway.baseUrl(), backendAccountId: imported.id || "", ...(cookieBackup ? { cookieBackup } : {}) },
-        }
-      } catch (e) {
-        return { type: "failed", error: e?.message ?? String(e) }
-      }
-    },
     async loader(getAuth) {
       const auth = await getAuth()
       const storedKey = String(auth?.key ?? auth?.access ?? "").trim()
@@ -644,6 +650,11 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
       if (verifyPool) {
         const metadata = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
         const inlineBackup = metadata.cookieBackup || ""
+        let legacyCookies = null
+        if (!inlineBackup && typeof metadata.cookie === "string" && metadata.cookie.trim()) {
+          const parsed = parseCookieInput(metadata.cookie)
+          if (!missingEssentials(parsed).length) legacyCookies = parsed
+        }
         const backupSecrets = [storedKey, info.apiKey, gateway.state?.apiKey].map((x) => String(x || "").trim()).filter(Boolean)
         let files = ""
         try {
@@ -662,7 +673,7 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
           files,
           lastLogin,
         }
-        await ensureUsablePool(gateway, { log, ensureInfo: info, inlineBackup, backupSecrets, diag })
+        await ensureUsablePool(gateway, { log, ensureInfo: info, inlineBackup, backupSecrets, legacyCookies, diag })
       }
       return { baseURL: info.apiBaseUrl, apiKey: info.apiKey }
     },
