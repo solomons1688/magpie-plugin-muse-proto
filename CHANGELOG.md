@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17 - 2026-12-24
+
+- Do not stop an async generation turn on a transient `agent.status` online/idle event after the acknowledgement. Muse sends that while its background video job is still running; wait until the follow-up text/media arrives or the request timeout expires.
+
 ## 0.1.16 - 2026-12-24
 
 - Stop echoing Cherry/OpenAI `messages` history into Muse as a synthetic transcript. Only system instructions plus the latest user message are sent; this removes duplicated `assistant: ...` blocks from both replies and Muse's visible history.

@@ -382,8 +382,6 @@ async def _chat_event_stream(
             now = time.monotonic()
             quiet = now - last_event_at
             after_done = now - (first_done_at or now)
-            if saw_online and (saw_followup or attachments or quiet >= 0.2):
-                break
             if not maybe_async:
                 # Normal one-message answers finish promptly; a short grace
                 # still catches an immediate second assistant bubble.
@@ -394,6 +392,10 @@ async def _chat_event_stream(
                 # this" bubble flush, then finish without waiting for 10 min.
                 if quiet >= 3.0:
                     break
+            # Do not finish just because agent.status briefly says online: Muse
+            # emits that after the acknowledgement while the background video
+            # job is still running. When the text said it is generating, wait
+            # for the follow-up message/media (or the request deadline).
             # If the assistant said it is generating something, keep listening
             # up to the request deadline (engine chat timeout is 600s).
         if not saw_done:
