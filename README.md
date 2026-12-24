@@ -161,6 +161,12 @@ curl http://127.0.0.1:18610/v1/videos \
 
 后端只监听 `127.0.0.1`，默认不暴露到局域网。需要其他设备访问时，请通过 Magpie 已有的网关/反向代理访问，或自行增加认证与 TLS，不要把管理接口直接暴露到公网。
 
+远程调用时请注意媒体返回方式（插件 `v0.1.19+`）：
+
+- 图片：`POST /v1/images/generations` / `/v1/images/edits` 固定返回内联 `data[0].b64_json`（以及 `mime_type`），不要再依赖 `http://127.0.0.1:18610/...` 的 URL。
+- 视频：先用 `POST /v1/videos`（模型 `muse-video`）拿任务 ID，再轮询 `GET /v1/videos/{id}`，完成后带同一个 `Authorization` 请求 `GET /v1/videos/{id}/content` 下载 MP4；Magpie 网关会把文件转发给远程客户端。
+- `muse-spark` 对话里自动生成的图片也会内联为 `data:image/...;base64,...`，可直接在 Cherry Studio 等客户端显示。对话里自动生成的视频链接仍指向插件后端回环地址，远程场景请优先走上面的标准 `/v1/videos` 视频接口。
+
 管理台地址同样是 `http://127.0.0.1:18610/`，用户名 `admin`，密码在 `state.json` 的 `adminPassword`。
 
 ## 本插件对后端做的修补

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.19 - 2026-12-24
+
+- Remote-friendly images: synchronous `/v1/images/generations` and `/v1/images/edits` now return inline `b64_json` bytes even when the caller asks for `url` / omits `response_format`. This prevents Magpie from handing remote clients an unreachable `http://127.0.0.1:18610/v1/media/...` link.
+- Images generated during a `muse-spark` chat turn are embedded as `data:image/...;base64,...` Markdown so remote Cherry Studio and other Markdown renderers can display them without access to the Magpie host loopback.
+- Keep the plugin's own async `image_status` task view compact by leaving `result.url` in place while sync Magpie drawing receives inline bytes.
+
 ## 0.1.18 - 2026-12-24
 
 - Tie the backend runtime tag to the plugin package version. v0.1.17 kept the old runtime tag by mistake, so Magpie reused the already-running v0.1.16 Python backend and never loaded the v0.1.17 wait fix. Every future plugin version bump now restarts the backend and re-applies the compatibility layer automatically.

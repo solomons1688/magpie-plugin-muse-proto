@@ -18,6 +18,7 @@ clients use after a video task reaches ``completed``, plus two chat fixes:
 from __future__ import annotations
 
 import asyncio
+import base64
 import mimetypes
 import os
 import queue
@@ -371,7 +372,14 @@ async def _chat_event_stream(
                 attachments += 1
                 last_event_at = time.monotonic()
                 if kind == "image":
-                    markdown = f"\n\n![已生成的图片]({url})"
+                    # Inline images so remote clients (including Cherry Studio
+                    # talking to a remote Magpie) can display them without
+                    # reaching the plugin backend's loopback media URL.
+                    if len(data) <= 16 * 1024 * 1024:
+                        data_uri = f"data:{mime or 'image/png'};base64,{base64.b64encode(data).decode('ascii')}"
+                        markdown = f"\n\n![已生成的图片]({data_uri})"
+                    else:
+                        markdown = f"\n\n![已生成的图片]({url})"
                 else:
                     markdown = f"\n\n[已生成的视频：{filename}]({url})"
                 yield {"type": "text", "text": markdown}
@@ -496,6 +504,44 @@ def _install_chat_fixes() -> None:
 
     service._messages_to_prompt = latest_user_prompt
     ProtocolEngine.chat_stream = _live_chat_stream
+
+    # Magpie's gateway reads an image returned by its provider. Muse's local
+    # media URL is http://127.0.0.1:18610, which only works on the Magpie host;
+    # remote API clients and Cherry Studio cannot fetch it. Return the image
+    # bytes inline (b64_json) from the synchronous generations/edits routes so
+    # Magpie can hand them to any client, locally or remotely.
+    original_image_response = service.image_response
+
+    def image_response_inline(prompt, res, *, size=None, response_format="url"):
+        return original_image_response(
+            prompt, res, size=size, response_format="b64_json"
+        )
+
+    service.image_response = image_response_inline
+
+    # Keep async task polling compact: get_image_task_view should still expose
+    # the historical URL in result.url instead of adding a huge base64 blob on
+    # every status poll. (The plugin's own image_status tool reads result.url.)
+    def get_image_task_view(task_id: str):
+        from app.muse_engine import tasks as task_store
+
+        task = task_store.get_task(task_id)
+        if not task or task.get("kind") != "image":
+            return None
+        out = dict(task)
+        if out.get("status") == "completed" and isinstance(out.get("result"), dict):
+            fmt = out.get("response_format") or "url"
+            out.update(
+                original_image_response(
+                    out.get("prompt") or "",
+                    out["result"],
+                    size=out.get("size"),
+                    response_format=fmt,
+                )
+            )
+        return out
+
+    service.get_image_task_view = get_image_task_view
 
 
 def install_compat(app):

@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-muse-proto",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "description": "Magpie plugin for Muse.ai through a bundled pure-protocol gateway: chat, image and video, with one-time login and a local OpenAI-compatible API.",
   "type": "module",
   "main": "./index.mjs",
