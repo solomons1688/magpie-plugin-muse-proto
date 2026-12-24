@@ -28,8 +28,12 @@ import {
 } from "./config.mjs"
 
 const UV_VERSION = "0.14.0"
-const BACKEND_RUNTIME_TAG = "0.1.16-chat-followup"
 const HERE = dirname(fileURLToPath(import.meta.url))
+const PLUGIN_VERSION = JSON.parse(readFileSync(resolve(HERE, "..", "package.json"), "utf8")).version
+// Tie the backend runtime to the plugin package version so every plugin
+// upgrade restarts the Python process and applies the latest compatibility
+// layer, even when the pinned backend commit did not change.
+const BACKEND_RUNTIME_TAG = `plugin-${PLUGIN_VERSION}`
 const COMPAT_SOURCE = resolve(HERE, "..", "python", "plugin_compat.py")
 
 class GatewayError extends Error {

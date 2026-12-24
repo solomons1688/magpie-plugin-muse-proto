@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.18 - 2026-12-24
+
+- Tie the backend runtime tag to the plugin package version. v0.1.17 kept the old runtime tag by mistake, so Magpie reused the already-running v0.1.16 Python backend and never loaded the v0.1.17 wait fix. Every future plugin version bump now restarts the backend and re-applies the compatibility layer automatically.
+
 ## 0.1.17 - 2026-12-24
 
 - Do not stop an async generation turn on a transient `agent.status` online/idle event after the acknowledgement. Muse sends that while its background video job is still running; wait until the follow-up text/media arrives or the request timeout expires.

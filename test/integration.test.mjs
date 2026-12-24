@@ -90,9 +90,9 @@ describe("real backend integration", () => {
     })
     const upgraded = await gateway2.ensure()
     expect(upgraded.reused).toBe(false)
-    expect(gateway2.state.runtimeTag).toBe("0.1.16-chat-followup")
+    expect(gateway2.state.runtimeTag).toBe("plugin-0.1.18")
     expect(gateway2.state.pid).not.toBe(oldPid)
-    expect(gateway2.state.runtimeTag).toBe("0.1.16-chat-followup")
+    expect(gateway2.state.runtimeTag).toBe("plugin-0.1.18")
     expect(await gateway2.isHealthy()).toBe(true)
 
     try { rmSync(root, { recursive: true, force: true }) } catch {}
