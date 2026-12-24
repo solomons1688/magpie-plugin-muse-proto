@@ -18,6 +18,7 @@ clients use after a video task reaches ``completed``, plus two chat fixes:
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import os
 import queue
@@ -540,6 +541,58 @@ def _install_chat_fixes() -> None:
     service.get_image_task_view = get_image_task_view
 
 
+class _VideoSecondsMiddleware:
+    """Accept OpenAI-style ``seconds`` on the video routes and map it to ``duration``."""
+
+    _PATHS = {"/v1/videos", "/v1/videos/generations"}
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope.get("type") != "http"
+            or scope.get("method") != "POST"
+            or scope.get("path") not in self._PATHS
+        ):
+            await self.app(scope, receive, send)
+            return
+        chunks = []
+        while True:
+            message = await receive()
+            if message.get("type") != "http.request":
+                break
+            chunks.append(message.get("body") or b"")
+            if not message.get("more_body"):
+                break
+        body = b"".join(chunks)
+        try:
+            payload = json.loads(body)
+        except Exception:
+            payload = None
+        if (
+            isinstance(payload, dict)
+            and payload.get("duration") in (None, "", 0)
+            and payload.get("seconds") not in (None, "", 0)
+        ):
+            try:
+                payload["duration"] = int(float(payload["seconds"]))
+            except (TypeError, ValueError):
+                pass
+            else:
+                body = json.dumps(payload).encode("utf-8")
+        delivered = False
+
+        async def _receive():
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, _receive, send)
+
+
 def install_compat(app):
     _install_chat_fixes()
 
@@ -601,3 +654,4 @@ def install_compat(app):
 
     app.add_api_route("/v1/videos/{video_id}/content", _video_content, methods=["GET"])
     app.add_api_route("/v1/videos/generations/{video_id}/content", _video_content, methods=["GET"])
+    app.add_middleware(_VideoSecondsMiddleware)
