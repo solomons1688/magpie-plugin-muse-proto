@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { sleep } from "./config.mjs"
@@ -21,6 +21,7 @@ export const LOGIN_LIMIT_MS = 15 * 60 * 1000
 const POLL_MS = 1500
 const MUSE_DOMAINS = ["muse.ai", "www.muse.ai"]
 const poolQueues = new WeakMap()
+let lastBackupError = ""
 
 // The backend's account check endpoint performs synchronous network/provisioning
 // work inside FastAPI's event loop. Never start two pool mutations at once from
@@ -138,9 +139,14 @@ function decryptBackupEnvelope(raw, secret) {
 export function encodeCookieBackupToken(cookies, label, secret) {
   try {
     return `mpb1.${Buffer.from(JSON.stringify(encryptBackupPayload(secret, cookies, label)), "utf8").toString("base64url")}`
-  } catch {
+  } catch (e) {
+    lastBackupError = `token: ${e?.stack || e}`
     return ""
   }
+}
+
+export function cookieBackupError() {
+  return lastBackupError
 }
 
 export function decodeCookieBackupToken(token, secrets = []) {
@@ -159,11 +165,13 @@ export function decodeCookieBackupToken(token, secrets = []) {
 
 export function saveCookieBackup(gateway, cookies, label) {
   try {
+    lastBackupError = ""
     const envelope = encryptBackupPayload(gateway.state.sessionSecret || "muse-proto", cookies, label)
     mkdirSync(gateway.paths.dataDir, { recursive: true })
     writeFileSync(backupPath(gateway.paths.dataDir), JSON.stringify(envelope), { encoding: "utf8", mode: 0o600 })
     return true
-  } catch {
+  } catch (e) {
+    lastBackupError = String(e?.stack || e)
     return false
   }
 }
@@ -307,7 +315,7 @@ async function assertPoolAccountVisible(gateway, session, id) {
   return item
 }
 
-async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo, inlineBackup, backupSecrets = [] } = {}) {
+async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo, inlineBackup, backupSecrets = [], diag = {} } = {}) {
   let session = await adminSession(gateway)
   let items = await listAccounts(gateway, session)
   const usable = (list) => list.filter((x) => x?.enabled !== false && x?.ok !== false && x?.has_cookie && x?.assigned === true)
@@ -352,8 +360,9 @@ async function ensureUsablePoolUnlocked(gateway, { log, ensureInfo, inlineBackup
   const withCookie = items.filter((x) => x?.enabled !== false && x?.has_cookie)
   if (!withCookie.length) {
     const state = `port=${gateway.state?.port ?? "?"} accounts=${items.length} pid=${gateway.state?.pid ?? "?"} reused=${ensureInfo?.reused ?? "?"} backup=${sourceStatus.join(",")} dataDir=${gateway.paths?.dataDir ?? "?"}`
+    const extra = `host=${diag.hostPid ?? "?"} meta=${diag.metaKeys || "none"} key=${diag.storedTail || "?"}/${diag.stateTail || "?"} files=${diag.files || "?"} last=${diag.lastLogin || "none"}`
     const restore = restoreErrors.length ? `；恢复失败=${restoreErrors.join(" | ")}` : ""
-    throw new Error(`Muse 账号池中没有任何可读取的 hatch_sess Cookie（${state}${restore}）。请重新粘贴一次最新 Cookie。`)
+    throw new Error(`Muse 账号池中没有任何可读取的 hatch_sess Cookie（${state}；${extra}${restore}）。请重新粘贴一次最新 Cookie。`)
   }
   const detail = withCookie.map((x) => `${x.id}: status=${x.status} assigned=${x.assigned} ok=${x.ok}`).join("; ")
   throw new Error(`Muse 账号池没有可用账号（${detail}）。请重新粘贴 Cookie 或检查工作区分配。`)
@@ -382,7 +391,9 @@ async function importCookiesUnlocked(gateway, cookies, label, { verify = true } 
     if (updated.res.ok) {
       ledger[fp] = { ...known, label: label || known.label, at: Date.now() }
       writeLedger(dataDir, ledger)
-      saveCookieBackup(gateway, map, label || known.label)
+      if (!saveCookieBackup(gateway, map, label || known.label)) {
+        throw new Error(`Muse Cookie 已导入，但备份文件写入失败（${dataDir}）：${lastBackupError || "unknown"}`)
+      }
       const check = verify ? await checkAccount(gateway, session, known.id) : null
       if (verify) await assertPoolAccountVisible(gateway, session, known.id)
       return { id: known.id, updated: true, label: label || known.label, check }
@@ -421,7 +432,9 @@ async function importCookiesUnlocked(gateway, cookies, label, { verify = true } 
     ledger[fp] = { id, label: created?.label || label || "", at: Date.now() }
     writeLedger(dataDir, ledger)
   }
-  saveCookieBackup(gateway, map, label || created?.label || "")
+  if (!saveCookieBackup(gateway, map, label || created?.label || "")) {
+    throw new Error(`Muse Cookie 已导入，但备份文件写入失败（${dataDir}）：${lastBackupError || "unknown"}`)
+  }
   let check = null
   if (verify) {
     if (!id) throw new Error("Cookie 已导入，但后端没有返回新账号 ID，无法完成账号校验")
@@ -532,6 +545,29 @@ export function buildBrowserLogin({ gateway, log }) {
   }
 }
 
+function writeLoginSnapshot(gateway, extra = {}) {
+  try {
+    const dataDir = gateway.paths?.dataDir || ""
+    let files = ""
+    try {
+      files = readdirSync(dataDir).slice(0, 12).join("|")
+    } catch {}
+    const snap = {
+      at: Date.now(),
+      hostPid: process.pid,
+      dataDir,
+      port: gateway.state?.port ?? null,
+      statePid: gateway.state?.pid ?? null,
+      keyTail: String(gateway.state?.apiKey || "").slice(-4),
+      ...extra,
+    }
+    writeFileSync(join(dataDir, "last-login.json"), JSON.stringify(snap), { encoding: "utf8", mode: 0o600 })
+    return snap
+  } catch {
+    return null
+  }
+}
+
 export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool = true } = {}) {
   return {
     provider: "muse-proto",
@@ -575,7 +611,16 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
         // performs the verified pool check before the first model request.
         const label = `Muse Cookie 登录 ${new Date().toLocaleString("zh-CN")}`
         const imported = await importCookies(gateway, map, label, { verify: false })
+        let backupFileBytes = 0
+        try {
+          backupFileBytes = statSync(join(gateway.paths.dataDir, "cookie-backup.bin")).size
+        } catch {}
         const cookieBackup = encodeCookieBackupToken(map, label, gateway.state.apiKey)
+        if (!cookieBackup) {
+          return { type: "failed", error: `Cookie 备份令牌生成失败：${lastBackupError || "empty"}` }
+        }
+        const snap = writeLoginSnapshot(gateway, { backupFileBytes, tokenBytes: Buffer.byteLength(cookieBackup), accountId: imported.id || "" })
+        log?.("info", `muse login backup fileBytes=${backupFileBytes} tokenBytes=${Buffer.byteLength(cookieBackup)} snap=${JSON.stringify(snap)}`)
         return {
           type: "success",
           key: gateway.state.apiKey,
@@ -597,9 +642,27 @@ export function buildAuthHook({ gateway, log, verifyCookies = true, verifyPool =
       // an earlier plugin installation or a reset data directory.
       const info = await gateway.ensure()
       if (verifyPool) {
-        const inlineBackup = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata.cookieBackup : ""
+        const metadata = auth?.metadata && typeof auth.metadata === "object" ? auth.metadata : {}
+        const inlineBackup = metadata.cookieBackup || ""
         const backupSecrets = [storedKey, info.apiKey, gateway.state?.apiKey].map((x) => String(x || "").trim()).filter(Boolean)
-        await ensureUsablePool(gateway, { log, ensureInfo: info, inlineBackup, backupSecrets })
+        let files = ""
+        try {
+          files = (await import("node:fs")).readdirSync(gateway.paths.dataDir).slice(0, 12).join("|")
+        } catch {}
+        let lastLogin = "none"
+        try {
+          const sj = JSON.parse((await import("node:fs")).readFileSync(join(gateway.paths.dataDir, "last-login.json"), "utf8"))
+          lastLogin = `${sj.hostPid}:${sj.backupFileBytes ?? "?"}:${sj.tokenBytes ?? "?"}`
+        } catch {}
+        const diag = {
+          hostPid: process.pid,
+          metaKeys: Object.keys(metadata).join("|") || "none",
+          storedTail: storedKey.slice(-4),
+          stateTail: String(gateway.state?.apiKey || "").slice(-4),
+          files,
+          lastLogin,
+        }
+        await ensureUsablePool(gateway, { log, ensureInfo: info, inlineBackup, backupSecrets, diag })
       }
       return { baseURL: info.apiBaseUrl, apiKey: info.apiKey }
     },

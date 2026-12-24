@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14 - 2026-12-24
+
+- Verify the encrypted Cookie backup file is actually written during login; fail login with the underlying error instead of silently reporting success.
+- Verify the inline backup token is generated before reporting login success.
+- Record a non-secret login snapshot and report host PID, credential metadata keys, key tails, dataDir files, and last-login snapshot in empty-pool errors.
+
 ## 0.1.13 - 2026-12-24
 
 - Store an encrypted Cookie backup token in the Magpie credential metadata as well as on disk.
