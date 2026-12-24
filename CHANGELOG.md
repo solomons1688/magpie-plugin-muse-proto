@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.20 - 2026-12-24
+
+- Revert inline `data:image/...;base64,...` embedding in chat replies: Cherry Studio's reply-loop detector treats the long base64 token as a loop and stops the reply. Remote image generation should use `POST /v1/images/generations` (which now returns inline `b64_json` through Magpie) rather than asking `muse-spark` to draw inline.
+- Keep the v0.1.19 remote image API fix for `/v1/images/generations` and `/v1/images/edits` (inline `b64_json` with MIME type).
+
 ## 0.1.19 - 2026-12-24
 
 - Remote-friendly images: synchronous `/v1/images/generations` and `/v1/images/edits` now return inline `b64_json` bytes even when the caller asks for `url` / omits `response_format`. This prevents Magpie from handing remote clients an unreachable `http://127.0.0.1:18610/v1/media/...` link.

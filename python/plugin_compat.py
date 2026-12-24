@@ -18,7 +18,6 @@ clients use after a video task reaches ``completed``, plus two chat fixes:
 from __future__ import annotations
 
 import asyncio
-import base64
 import mimetypes
 import os
 import queue
@@ -372,14 +371,11 @@ async def _chat_event_stream(
                 attachments += 1
                 last_event_at = time.monotonic()
                 if kind == "image":
-                    # Inline images so remote clients (including Cherry Studio
-                    # talking to a remote Magpie) can display them without
-                    # reaching the plugin backend's loopback media URL.
-                    if len(data) <= 16 * 1024 * 1024:
-                        data_uri = f"data:{mime or 'image/png'};base64,{base64.b64encode(data).decode('ascii')}"
-                        markdown = f"\n\n![已生成的图片]({data_uri})"
-                    else:
-                        markdown = f"\n\n![已生成的图片]({url})"
+                    # Keep chat attachments as short links. Inlining a large
+                    # base64 data URI here trips Cherry Studio's reply-loop
+                    # detector; remote callers should use the standard images
+                    # endpoint, which v0.1.19 makes return b64_json bytes.
+                    markdown = f"\n\n![已生成的图片]({url})"
                 else:
                     markdown = f"\n\n[已生成的视频：{filename}]({url})"
                 yield {"type": "text", "text": markdown}

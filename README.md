@@ -165,7 +165,7 @@ curl http://127.0.0.1:18610/v1/videos \
 
 - 图片：`POST /v1/images/generations` / `/v1/images/edits` 固定返回内联 `data[0].b64_json`（以及 `mime_type`），不要再依赖 `http://127.0.0.1:18610/...` 的 URL。
 - 视频：先用 `POST /v1/videos`（模型 `muse-video`）拿任务 ID，再轮询 `GET /v1/videos/{id}`，完成后带同一个 `Authorization` 请求 `GET /v1/videos/{id}/content` 下载 MP4；Magpie 网关会把文件转发给远程客户端。
-- `muse-spark` 对话里自动生成的图片也会内联为 `data:image/...;base64,...`，可直接在 Cherry Studio 等客户端显示。对话里自动生成的视频链接仍指向插件后端回环地址，远程场景请优先走上面的标准 `/v1/videos` 视频接口。
+- `muse-spark` 对话里自行触发的图片/视频附件链接仍指向插件后端回环地址，不能作为远程交付方式；请使用上面的标准图片/视频接口。不要在聊天里内联大段 base64 图片，Cherry Studio 的回复循环检测会误判并中止回复。
 
 管理台地址同样是 `http://127.0.0.1:18610/`，用户名 `admin`，密码在 `state.json` 的 `adminPassword`。
 
