@@ -28,7 +28,7 @@ import {
 } from "./config.mjs"
 
 const UV_VERSION = "0.14.0"
-const BACKEND_RUNTIME_TAG = "0.1.8-no-proxy"
+const BACKEND_RUNTIME_TAG = "0.1.16-chat-followup"
 const HERE = dirname(fileURLToPath(import.meta.url))
 const COMPAT_SOURCE = resolve(HERE, "..", "python", "plugin_compat.py")
 
@@ -299,7 +299,13 @@ export function createGateway({ input, options, log = () => {} } = {}) {
     if (fileExists(join(backendDir, "app", "main.py")) && fileExists(markerFile)) {
       try {
         const marker = JSON.parse(readFileSync(markerFile, "utf8"))
-        if (marker.repo === state.backendRepo && marker.ref === state.backendRef) return
+        if (marker.repo === state.backendRepo && marker.ref === state.backendRef) {
+          // Upgrades reuse the already extracted backend sources, but the
+          // compatibility layer belongs to the plugin and must be refreshed
+          // on every plugin upgrade before the backend restarts.
+          patchBackend(backendDir)
+          return
+        }
       } catch {}
     }
 

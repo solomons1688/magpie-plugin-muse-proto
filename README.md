@@ -109,6 +109,8 @@ magpie plugin add github:solomons1688/magpie-plugin-muse-proto
 - `Muse Image`：图像模型
 - `Muse Video`：视频模型
 
+说明：`Muse Spark` 是 Muse 的对话/代理模型，不是图片或视频生成接口的替代品。标准 API 里要可靠地生成视频请用 `muse-video` 调用 `/v1/videos`，再按任务 ID 查询并下载；生成图片请用 `muse-image` 调用 `/v1/images/generations`。如果通过 `Muse Spark` 对话时它自行触发图片/视频生成，插件会等待后续异步消息并把成品链接附在对话结果里，但不同客户端是否渲染该链接取决于客户端自身。
+
 同时在工具里会注册：
 
 - `generate_image`：提交图片任务，返回 `task_id`
@@ -163,15 +165,16 @@ curl http://127.0.0.1:18610/v1/videos \
 
 ## 本插件对后端做的修补
 
-1. **串图修复**：只接受属于当前请求 `node_id` 的媒体事件。
-2. **视频等待 600 秒**：图片仍在完成后等待 12 秒，避免视频异步成品被提前判失败。
-3. **纯 HTTP 查额度**：默认协议模式下不依赖 Chromium 读周额度。
-4. **补 `python-multipart`**：保证图生图 multipart 上传可用。
-5. **新增视频下载端点**：
+1. **对话修复**：不再把整段 OpenAI 历史拼成带 `assistant:` 标签的纯文本发给 Muse；只发送最新的用户消息（以及可选的 system 指令），避免重复污染。同时聊天流会等待 Muse 的后续异步消息并在超时内流式返回。
+2. **串图修复**：只接受属于当前请求 `node_id` 的媒体事件。
+3. **视频等待 600 秒**：图片仍在完成后等待 12 秒，避免视频异步成品被提前判失败。
+4. **纯 HTTP 查额度**：默认协议模式下不依赖 Chromium 读周额度。
+5. **补 `python-multipart`**：保证图生图 multipart 上传可用。
+6. **新增视频下载端点**：
    - `GET /v1/videos/{id}/content`
    - `GET /v1/videos/generations/{id}/content`
 
-其中前四项来自朋友版 `muse2api_bat` 的固定提交，第五项由本插件在启动前注入。所有修补只作用于插件数据目录中的副本，不修改原始 GitHub 仓库。
+其中串图、视频等待、纯 HTTP 查额度和 multipart 来自朋友版 `muse2api_bat` 的固定提交，对话修复和视频下载端点由本插件在启动前注入。所有修补只作用于插件数据目录中的副本，不修改原始 GitHub 仓库。
 
 ## 插件选项
 

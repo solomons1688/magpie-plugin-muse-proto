@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.16 - 2026-12-24
+
+- Stop echoing Cherry/OpenAI `messages` history into Muse as a synthetic transcript. Only system instructions plus the latest user message are sent; this removes duplicated `assistant: ...` blocks from both replies and Muse's visible history.
+- Keep chat streams listening after the first `delta.message_done`. Muse may acknowledge a generation and push the real follow-up messages and media minutes later; the old stream returned at the acknowledgement and dropped the rest.
+- Stream chat text live instead of buffering the whole reply, and attach generated image/video files as Markdown links when Muse pushes them during a chat turn.
+- Refresh the compatibility layer in an existing backend directory on every plugin upgrade, and restart the backend via a new runtime tag so the fixes take effect even when the pinned backend commit is unchanged.
+
 ## 0.1.15 - 2026-12-24
 
 - Fix the root cause of failed Cookie logins: Magpie reads `authorize` from `auth.methods[].authorize`, not from the top-level auth hook. Move the Cookie handler onto the `api` method so Magpie actually validates/imports the Cookie instead of saving the pasted Cookie as an API key.
